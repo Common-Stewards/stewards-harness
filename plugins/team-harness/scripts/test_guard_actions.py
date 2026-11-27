@@ -58,8 +58,7 @@ class Connectors(unittest.TestCase):
                              ("claude_ai_Notion", "notion-update-page"), ("claude_ai_Airtable", "list_records_for_table"),
                              ("claude_ai_Tally", "create_blocks"), ("claude_ai_Tally", "remove_blocks"),
                              ("claude_ai_Tally", "send_feedback"), ("claude_ai_Google_Docs", "update_doc"),
-                             ("claude_ai_OpenRush", "audit_site"), ("t3-code", "t3_thread_send"),
-                             ("t3-code", "delete_scheduled_task")]:
+                             ("claude_ai_OpenRush", "audit_site")]:
             self.assertIsNone(mcp(server, tool), f"{server} {tool}")
 
     def test_ad_spend_is_refused(self):

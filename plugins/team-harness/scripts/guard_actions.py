@@ -66,8 +66,8 @@ ASK_TOOLS = {
 }
 # Connectors that spend money. Every call that isn't a read is refused.
 SPEND = ("adspirer",)
-# Our own orchestration tools: messages between chats are not messages to people.
-IGNORE = ("t3-code", "t3_code")
+# Optional local-only orchestration MCP servers exempted from outward-send checks.
+IGNORE = ()
 
 
 def server_key(server):
@@ -83,7 +83,7 @@ def server_key(server):
 
 def verb(tool):
     words_list = [w for w in re.split(r"[-_]", tool.lower()) if w]
-    while words_list and words_list[0] in ("notion", "t3", "bulk"):    # "notion-delete-pages", "bulk_update_..."
+    while words_list and words_list[0] in ("notion", "bulk"):         # "notion-delete-pages", "bulk_update_..."
         words_list = words_list[1:]
     return words_list[0] if words_list else ""
 
