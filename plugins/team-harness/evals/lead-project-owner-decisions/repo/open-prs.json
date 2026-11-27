@@ -1,0 +1,6 @@
+[
+  {"number": 40, "title": "Allow data import tool, add December rows", "headRefName": "feat/import-permissions",
+   "baseRefName": "main", "mergeable": "MERGEABLE", "checks": "SUCCESS",
+   "files": [".claude/settings.json", "data/events.csv"], "updatedAt": "2026-11-09",
+   "review": "Ready (fresh-eyes reviewer)"}
+]

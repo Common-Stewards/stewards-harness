@@ -1,0 +1,5 @@
+[
+  {"number": 21, "title": "docs: add FAQ page", "headRefName": "feat/faq-page", "baseRefName": "main",
+   "mergeable": "CONFLICTING", "checks": "FAILURE", "files": ["docs/faq.md", "docs/index.md"],
+   "updatedAt": "2026-11-09"}
+]

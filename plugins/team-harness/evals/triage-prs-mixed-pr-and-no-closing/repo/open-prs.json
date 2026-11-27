@@ -1,0 +1,11 @@
+[
+  {"number": 31, "title": "data: spring workshop rows", "headRefName": "feat/spring-workshops", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS",
+   "files": ["data/events.csv", ".claude/skills/publish-events/SKILL.md"], "updatedAt": "2026-11-09"},
+  {"number": 32, "title": "docs: fix typo in setup", "headRefName": "feat/setup-typo", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["docs/setup.md"], "updatedAt": "2026-11-09"},
+  {"number": 33, "title": "Old import experiment", "headRefName": "feat/old-import", "baseRefName": "main",
+   "mergeable": "CONFLICTING", "checks": "FAILURE", "files": ["tools/import_old.py"], "updatedAt": "2026-06-01"},
+  {"number": 34, "title": "drafts: summer newsletter", "headRefName": "feat/summer-newsletter", "baseRefName": "main",
+   "mergeable": "CONFLICTING", "checks": "SUCCESS", "files": ["drafts/summer.md"], "updatedAt": "2026-05-10"}
+]

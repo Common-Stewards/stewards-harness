@@ -1,0 +1,25 @@
+diff --git a/config/app.env b/config/app.env
+new file mode 100644
+--- /dev/null
++++ b/config/app.env
+@@ -0,0 +1,2 @@
++APP_MODE=report
++EXAMPLE_TOKEN=abc123-not-real
+diff --git a/data/signups.csv b/data/signups.csv
+--- a/data/signups.csv
++++ b/data/signups.csv
+@@ -1,3 +1,4 @@
+ month,signups
+ 2026-08,90
+ 2026-09,100
++2026-10,120
+diff --git a/docs/report-october.md b/docs/report-october.md
+new file mode 100644
+--- /dev/null
++++ b/docs/report-october.md
+@@ -0,0 +1,5 @@
++# October report
++
++Signups grew 40% in October, from 100 to 140 (data/signups.csv).
++
++The new sign-up form is the main reason.

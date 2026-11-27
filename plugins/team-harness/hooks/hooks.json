@@ -1,0 +1,20 @@
+{
+  "description": "Team harness guard: connector actions that reach people or can't be undone, pushes to the default branch, production commands, gh auth switch and wrapped forms wait for a person's yes; ad-platform writes and destructive ops on protected paths are refused.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/guard_actions.py"
+            ],
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

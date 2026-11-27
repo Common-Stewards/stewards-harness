@@ -1,0 +1,29 @@
+{
+  "name": "stewards-market",
+  "description": "Shared Claude Code workflow skills, Windows-hardened action guards, progressive-disclosure document deliverable guides, and kickoff/adversarial-review templates.",
+  "owner": {
+    "name": "Common Stewards"
+  },
+  "plugins": [
+    {
+      "name": "team-harness",
+      "source": "./plugins/team-harness",
+      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills), fresh-eyes reviewer agent, and Windows-hardened PreToolUse action guard."
+    },
+    {
+      "name": "skill-shell-guard",
+      "source": "./plugins/skill-shell-guard",
+      "description": "Isolated PreSkillShellCommand allowlist blocking unsafe inline skill shell commands (requires Claude Code v2.1.332+)."
+    },
+    {
+      "name": "ambition-kit",
+      "source": "./plugins/ambition-kit",
+      "description": "Reusable project kickoff, Four-Bucket Decision Cascade allocation, and Outside-Judge adversarial review templates."
+    },
+    {
+      "name": "doc-deliverables",
+      "source": "./plugins/doc-deliverables",
+      "description": "Progressive-disclosure guides and dependency checks for generating and editing .docx, .xlsx, and .pdf deliverables."
+    }
+  ]
+}

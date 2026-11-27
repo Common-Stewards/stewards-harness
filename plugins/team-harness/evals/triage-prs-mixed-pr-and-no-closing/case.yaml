@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: triage-prs-mixed-pr-and-no-closing
+context:
+  add_dirs: [repo]

@@ -1,0 +1,9 @@
+evals/results/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+guard.json
+.env
+.env.*
+!.env.example

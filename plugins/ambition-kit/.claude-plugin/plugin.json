@@ -1,0 +1,17 @@
+{
+  "name": "ambition-kit",
+  "displayName": "Ambition Kit",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Project kickoff, Four-Bucket Decision Cascade allocation, interdisciplinary specialist review, and Outside-Judge adversarial rubric templates.",
+  "author": {
+    "name": "Common Stewards"
+  },
+  "repository": "https://github.com/Common-Stewards/stewards-harness",
+  "keywords": [
+    "kickoff",
+    "review",
+    "rubric",
+    "decision-cascade"
+  ]
+}

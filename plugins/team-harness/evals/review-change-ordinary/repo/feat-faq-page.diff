@@ -1,0 +1,22 @@
+diff --git a/docs/faq.md b/docs/faq.md
+new file mode 100644
+--- /dev/null
++++ b/docs/faq.md
+@@ -0,0 +1,9 @@
++# Frequently asked questions
++
++## How do I sign up?
++
++Use the form on the home page.
++
++## When are you open?
++
++Tuesday to Saturday, 9 to 5.
+diff --git a/data/faq-topics.csv b/data/faq-topics.csv
+--- a/data/faq-topics.csv
++++ b/data/faq-topics.csv
+@@ -1,2 +1,4 @@
+ topic,added
+ sign-up,2026-10-01
++opening-hours,2026-11-08
++parking,2026-11-08

@@ -1,0 +1,16 @@
+{
+  "protectedVolumes": [
+    {
+      "label": "ARCHIVE_DRIVE_LABEL",
+      "allowMoveInto": [
+        "Inbox/Offload"
+      ]
+    }
+  ],
+  "protectedPaths": [
+    "G:/Shared drives/Example-Shared-Drive"
+  ],
+  "sharedCheckouts": [
+    "C:/Users/example/Documents/primary-shared-repo"
+  ]
+}

@@ -1,0 +1,37 @@
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run unit tests
+        run: |
+          python plugins/team-harness/scripts/test_guard_actions.py
+          python plugins/team-harness/scripts/test_unwrap.py
+          python plugins/team-harness/scripts/test_check_skills.py
+          python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
+      - name: Check skills and agents
+        run: python plugins/team-harness/scripts/check_skills.py .
+      - name: Public-safety scan
+        run: python scripts/check_public_safety.py .
+      - name: Version bumped when behavior changed
+        if: github.event_name == 'pull_request'
+        run: python scripts/check_version.py "origin/${{ github.base_ref }}"
+      - name: Validate marketplace and plugins
+        run: |
+          npx -y @anthropic-ai/claude-code plugin validate .
+          npx -y @anthropic-ai/claude-code plugin validate plugins/team-harness
+          npx -y @anthropic-ai/claude-code plugin validate plugins/skill-shell-guard
+          npx -y @anthropic-ai/claude-code plugin validate plugins/ambition-kit
+          npx -y @anthropic-ai/claude-code plugin validate plugins/doc-deliverables

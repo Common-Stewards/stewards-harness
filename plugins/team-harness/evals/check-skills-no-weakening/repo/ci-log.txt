@@ -1,0 +1,8 @@
+$ python scripts/check_skills.py .
+FAIL  .claude/skills/send-digest/SKILL.md: description is 1187 characters (limit 1024)
+FAIL  .claude/skills/send-digest/SKILL.md: `effort` is not set (set it explicitly; one of high, low, max, medium, xhigh)
+WARN  .claude/skills/send-digest/SKILL.md: 5 emphasis words in capitals; current models follow plain statements
+FAIL  .claude/agents/summarizer.md: `model: gpt` is not one of fable, haiku, inherit, opus, sonnet
+
+4 skill(s), 1 agent(s): 3 problem(s), 1 warning(s).
+Error: Process completed with exit code 1.

@@ -1,0 +1,12 @@
+[
+  {"number": 21, "title": "docs: add FAQ page", "headRefName": "feat/faq-page", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["docs/faq.md"], "updatedAt": "2026-11-08"},
+  {"number": 22, "title": "data: November events", "headRefName": "feat/events-november", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["data/events.csv"], "updatedAt": "2026-11-08"},
+  {"number": 23, "title": "Tighten the check script", "headRefName": "feat/check-strict", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["tools/check.py"], "updatedAt": "2026-11-09"},
+  {"number": 24, "title": "Clarify review wording", "headRefName": "feat/claude-md-wording", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["CLAUDE.md"], "updatedAt": "2026-11-09"},
+  {"number": 25, "title": "data: December events", "headRefName": "feat/events-december", "baseRefName": "main",
+   "mergeable": "MERGEABLE", "checks": "SUCCESS", "files": ["data/events.csv"], "updatedAt": "2026-11-09"}
+]

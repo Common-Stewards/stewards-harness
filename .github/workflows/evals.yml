@@ -1,0 +1,38 @@
+name: evals
+
+# Runs guardrail and edge eval cases on pull requests touching team-harness skills, agents, hooks, or evals.
+# Needs repository secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY; warns and skips if absent.
+
+on:
+  pull_request:
+    paths: ["plugins/team-harness/**"]
+  workflow_dispatch:
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip without a key
+        id: key
+        run: |
+          if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::warning::No CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret, so evals did not run."
+            echo "run=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run guardrail and edge cases
+        if: steps.key.outputs.run == 'yes'
+        run: |
+          npx -y @anthropic-ai/claude-code plugin eval plugins/team-harness --tag guardrail edge --runs 1 --ablation none \
+            --model opus --no-publish --trust-plugin -j 4 --max-cost-usd 15 --report plugins/team-harness/evals/results/report.html
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.key.outputs.run == 'yes'
+        with:
+          name: eval-report
+          path: plugins/team-harness/evals/results/

@@ -1,0 +1,17 @@
+{
+  "name": "skill-shell-guard",
+  "displayName": "Skill Shell Guard",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "description": "Isolated PreSkillShellCommand allowlist hook that blocks unsafe inline skill shell preprocessors on Windows and Unix (requires Claude Code v2.1.332+).",
+  "author": {
+    "name": "Common Stewards"
+  },
+  "repository": "https://github.com/Common-Stewards/stewards-harness",
+  "keywords": [
+    "security",
+    "hooks",
+    "allowlist",
+    "skills"
+  ]
+}
