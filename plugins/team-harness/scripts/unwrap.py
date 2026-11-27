@@ -770,17 +770,24 @@ def _match_protected_target(raw_target, cwd, config):
     if not raw_target or raw_target.startswith("-"):
         return "", "", None
     target_norm = norm_path(raw_target, cwd=cwd)
+    # Also recognize Git Bash /x/... drive paths when matching configured Windows drives on POSIX hosts
+    git_bash_drive = re.match(r"^/([A-Za-z])(/.*)?$", raw_target.strip().strip('"').strip("'"))
+    alt_win_norm = (
+        norm_path(f"{git_bash_drive.group(1).upper()}:{git_bash_drive.group(2) or '/'}")
+        if git_bash_drive
+        else ""
+    )
     sys_hit = _matches_always_protected(raw_target, target_norm)
     if sys_hit:
         return "system", sys_hit, None
     for vol in config.protected_volumes:
-        if is_under(target_norm, vol.root):
+        if is_under(target_norm, vol.root) or (alt_win_norm and is_under(alt_win_norm, vol.root)):
             return "volume", f"protected volume '{vol.label}' ({vol.root})", vol
     for mp in config.machine_protected_paths:
-        if is_under(target_norm, mp):
+        if is_under(target_norm, mp) or (alt_win_norm and is_under(alt_win_norm, mp)):
             return "machine_path", f"protected path ({mp})", None
     for rp in config.repo_protected_paths:
-        if is_under(target_norm, rp):
+        if is_under(target_norm, rp) or (alt_win_norm and is_under(alt_win_norm, rp)):
             return "repo_path", f"repo protected path ({rp})", None
     return "", "", None
 
@@ -905,7 +912,12 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 kind, label, vol = _match_protected_target(dest, folder, config)
                 if kind == "volume" and vol is not None:
                     dest_norm = norm_path(dest, cwd=folder)
-                    if any(is_under(dest_norm, allowed) for allowed in vol.allow_move_into):
+                    m_dest = re.match(r"^/([A-Za-z])(/.*)?$", dest.strip().strip('"').strip("'"))
+                    alt_dest = norm_path(f"{m_dest.group(1).upper()}:{m_dest.group(2) or '/'}") if m_dest else ""
+                    if any(
+                        is_under(dest_norm, allowed) or (alt_dest and is_under(alt_dest, allowed))
+                        for allowed in vol.allow_move_into
+                    ):
                         continue  # Explicitly permitted archive/offload destination ("move, never delete")
                     return (
                         "deny",
