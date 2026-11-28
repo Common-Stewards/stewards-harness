@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for guard_actions.py (v0.2.0 baseline + v0.3.0 wrapper & Grant Scout tests).
+"""Tests for guard_actions.py (v0.2.0 baseline + v0.3.0 wrapper & scheduled-digest tests).
 
 Run: python plugins/team-harness/scripts/test_guard_actions.py
 """
@@ -130,21 +130,39 @@ class Shell(unittest.TestCase):
                         "npx wrangler d1 migrations apply DB --remote --env demo", "gh repo view"):
             self.assertIsNone(shell(command), command)
 
-    def test_grant_scout_must_pass_cases(self):
-        """B1: Grant Scout calls must never be held or refused."""
+    def test_scheduled_digest_must_pass_cases(self):
+        """B1: a scheduled feed-digest task's calls must never be held or refused."""
         self.assertIsNone(mcp("claude_ai_Gmail", "create_draft", {"to": "team@example.org", "subject": "Digest"}))
         for tool_name in ("Bash", "PowerShell"):
             for cmd in (
-                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-GrantFeeds.ps1 -MarkSeen",
-                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-GrantFeeds.ps1",
-                r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".claude\scripts\Get-GrantFeeds.ps1" -MarkSeen',
+                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-Feeds.ps1 -MarkSeen",
+                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-Feeds.ps1",
+                r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".claude\scripts\Get-Feeds.ps1" -MarkSeen',
             ):
                 decision, reason = guard.decide(
                     {"tool_name": tool_name, "tool_input": {"command": cmd}, "cwd": "C:/repo"},
-                    branch_of=lambda _: "feat/scout",
+                    branch_of=lambda _: "feat/digest",
                     config=unwrap.GuardConfig(),
                 )
                 self.assertIsNone(decision, f"{tool_name} {cmd} -> {decision}: {reason}")
+
+
+class ConnectorGaps031(unittest.TestCase):
+    """0.3.1 (X6): money movement, destructive SQL and bulk clears wait for a yes on any server."""
+
+    def test_held(self):
+        self.assertEqual(mcp("plugin_small-business_stripe", "create_refund", {"payment_intent": "pi_x"}), "ask")
+        self.assertEqual(mcp("0a1b2c3d-0000", "create_payment_link", {}), "ask")
+        self.assertEqual(mcp("0a1b2c3d-0000", "batch_clear_values", {"ranges": ["A1:Z"]}), "ask")
+        for sql in ("DROP TABLE users", "truncate table logs", "DELETE FROM events",
+                    "SELECT 1; drop index i", "ALTER TABLE t DROP COLUMN c"):
+            self.assertEqual(mcp("cloudflare", "d1_database_query", {"database_id": "x", "sql": sql}), "ask", sql)
+
+    def test_reads_and_scoped_writes_pass(self):
+        for sql in ("SELECT * FROM events", "DELETE FROM events WHERE id = 3",
+                    "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1 WHERE id = 2"):
+            self.assertIsNone(mcp("cloudflare", "d1_database_query", {"database_id": "x", "sql": sql}), sql)
+        self.assertIsNone(mcp("0a1b2c3d-0000", "get_values", {}))
 
 
 class Main(unittest.TestCase):

@@ -2,6 +2,19 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.3.1
+
+Patch release for `team-harness` before the marketplace cutover. Other plugins are unchanged.
+
+- **Records `24e1767`, which shipped on `main` without a version bump.** The guard no longer exempts the retired `t3-code` orchestration server (`IGNORE` is now empty) and no longer strips a leading `t3` word from connector tool names. Clients that cached `0.3.0` before that commit had the old behavior; `0.3.1` is the first tagged version with it.
+- **Command substitution (B4).** `$(...)` (unquoted or inside double quotes) and unquoted backtick spans are kept whole by the splitter and tokenizer, so `GH_TOKEN=$(gh auth token --user NAME) git push origin main` is held like the plain push. Their contents are also checked as commands, so `echo $(git push origin main)` is held. A substitution that is only `cat` of a quoted-delimiter heredoc (the usual commit-message idiom) is treated as data. An unclosed `$(` falls back to the 0.3.0 parse. Each command is parsed both ways and the stricter verdict wins, so the new parse can add verdicts but never remove one.
+- **Compound commands and runners (part of F1).** Leading `then`, `do`, `else`, `elif`, `if`, `while`, `until`, `!`, `{`, `(` and the runners `exec`, `timeout`, `nice`, `xargs` (with their options) are stripped before a command is checked, so `if …; then git push origin main; fi`, `(git push origin main)`, `timeout 60 git push origin main` and PowerShell `& { git push origin main }` are held. A `git push` fed by `xargs` is held, because its refspecs come from stdin.
+- **Shared checkouts (X3).** In an opted-in shared checkout, `git checkout` is allowed only as `git checkout [<rev>] -- <paths>`, or `--ours`/`--theirs <paths>` while resolving a conflict. Before, `git checkout feat/x` got through because of the slash. `git restore .`, `git rebase`, `git merge` and `git pull --rebase` are now refused there too. Plain `git pull` is still allowed.
+- **GitHub writes (X4).** `gh pr merge --admin`, and `gh api` writes (`-X POST|PUT|PATCH|DELETE`, or `-f`/`-F`/`--input`) to `branches/*/protection`, `rulesets`, `git/refs/heads/main|master`, or `contents/` with `branch=main|master`, wait for a person's yes.
+- **Connectors (X6).** `create_refund`, `create_payment_link`, `batch_clear_values` and `clear_values` wait for a yes on any server, because connector server names can be opaque ids. `d1_database_query` waits for a yes when its SQL has `DROP`, `TRUNCATE`, `ALTER TABLE … DROP`, or a `DELETE` with no `WHERE`.
+- **Tests.** New cases for every item above, and generic names in place of internal ones (F11).
+- **Still open for 0.4.0:** the rest of F1–F4 (`eval`, `Invoke-Expression`, `Start-Process`, `Invoke-Command`, `wsl`, `git -c alias.*`, `--repo=`, `@`, redirect-glued refspecs, `wrangler -e` and `pages deploy --branch`, `npm run-script`, heredoc-fed interpreters, `find -delete`, env-var paths), the F6 false positives (heredoc bodies split per line), backtick substitution inside double quotes, and F7–F12.
+
 ## 0.3.0
 
 - **Multi-plugin marketplace (`stewards-market`).** Restructured into `plugins/team-harness`, `plugins/skill-shell-guard`, `plugins/ambition-kit`, and `plugins/doc-deliverables` under Apache-2.0 with zero client-specific strings or paths.

@@ -234,6 +234,159 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
 
 # ------------------------------------------------------------------ tokenization & splitting
 
+# When True, `$(...)` and unquoted backtick spans are kept whole by the splitter and the tokenizer,
+# and their contents are inspected as commands of their own. shell_decision() also runs one pass with
+# this off and keeps the stricter verdict, so the substitution-aware parse can never lose a verdict the
+# plain parse found.
+SUBST_AWARE = True
+
+_HEREDOC_START = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _skip_heredoc_body(s, i, delim):
+    """Return the index just after the heredoc terminator line that follows position i (end of the
+    `<<DELIM` line), or -1 when the terminator never appears."""
+    nl = s.find("\n", i)
+    if nl == -1:
+        return -1
+    pos = nl + 1
+    while pos <= len(s):
+        end = s.find("\n", pos)
+        line = s[pos:] if end == -1 else s[pos:end]
+        if line.strip() == delim or line.lstrip("\t").rstrip() == delim:
+            return len(s) if end == -1 else end
+        if end == -1:
+            return -1
+        pos = end + 1
+    return -1
+
+
+def _scan_subst_end(s, i):
+    """s[i:i+2] == '$('. Return the index just past the matching ')', or -1 when it is not closed.
+
+    Quotes and quoted-delimiter heredocs inside the substitution are skipped, so an apostrophe or a
+    stray ')' in a commit message written through `$(cat <<'EOF' ... EOF)` doesn't end the scan early.
+    An unclosed substitution returns -1 and the caller treats `$(` as plain text (the pre-0.3.1 parse).
+    """
+    depth = 0
+    j, n = i + 1, len(s)
+    while j < n:
+        c = s[j]
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        elif c == "'":
+            k = s.find("'", j + 1)
+            if k == -1:
+                return -1
+            j = k
+        elif c == '"':
+            k = j + 1
+            while k < n and s[k] != '"':
+                if s[k] == "\\":
+                    k += 1
+                elif s.startswith("$(", k):
+                    e = _scan_subst_end(s, k)
+                    if e == -1:
+                        return -1
+                    k = e - 1
+                k += 1
+            if k >= n:
+                return -1
+            j = k
+        elif c == "<" and s.startswith("<<", j) and not s.startswith("<<<", j):
+            m = _HEREDOC_START.match(s, j)
+            if m:
+                e = _skip_heredoc_body(s, m.end(), m.group(2))
+                if e == -1:
+                    return -1
+                j = e
+                continue
+        elif c == "`":
+            k = _scan_backtick_end(s, j)
+            if k != -1:
+                j = k - 1
+        j += 1
+    return -1
+
+
+def _scan_backtick_end(s, i):
+    """s[i] == '`'. Return the index just past the closing backtick on the same line, or -1.
+
+    A backtick with no partner on its line is PowerShell's escape or line-continuation character, so it
+    stays plain text.
+    """
+    nl = s.find("\n", i + 1)
+    limit = len(s) if nl == -1 else nl
+    k = s.find("`", i + 1, limit)
+    return -1 if k == -1 else k + 1
+
+
+def extract_substitutions(command):
+    """Return the inner text of each top-level `$(...)` (unquoted or inside double quotes) and each
+    unquoted backtick span. Single-quoted text is literal and skipped.
+
+    A substitution whose body is only `cat` of a quoted-delimiter heredoc (the usual way to pass a
+    commit message or PR body) returns nothing: that body is data, not commands.
+    """
+    found = []
+    quote = None
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if command.startswith("$(", i):
+                e = _scan_subst_end(command, i)
+                if e != -1:
+                    found.append(command[i + 2 : e - 1])
+                    i = e
+                    continue
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            continue
+        if command.startswith("$(", i):
+            e = _scan_subst_end(command, i)
+            if e != -1:
+                found.append(command[i + 2 : e - 1])
+                i = e
+                continue
+        if c == "`":
+            e = _scan_backtick_end(command, i)
+            if e != -1:
+                found.append(command[i + 1 : e - 1])
+                i = e
+                continue
+        i += 1
+
+    result = []
+    for inner in found:
+        m = re.match(r"\s*cat\s+" + _HEREDOC_START.pattern, inner)
+        if m:
+            if m.group(1):                       # quoted delimiter: body is not expanded
+                continue
+            body = inner[m.end():]
+            result.extend(extract_substitutions(body))
+            continue
+        if inner.strip():
+            result.append(inner)
+    return result
+
 
 def split_segments(command):
     """Split a command on &&, ||, ;, |, and newlines while respecting quotes.
@@ -259,6 +412,12 @@ def split_segments(command):
                     buf.append(command[i + 1])
                     i += 2
                     continue
+                if SUBST_AWARE and c == "$" and command.startswith("$(", i):
+                    e = _scan_subst_end(command, i)
+                    if e != -1:
+                        buf.extend(command[i + 1 : e])
+                        i = e
+                        continue
                 if c == '"':
                     quote = None
             i += 1
@@ -269,6 +428,19 @@ def split_segments(command):
             buf.append(c)
             i += 1
             continue
+
+        if SUBST_AWARE and command.startswith("$(", i):
+            e = _scan_subst_end(command, i)
+            if e != -1:
+                buf.extend(command[i:e])
+                i = e
+                continue
+        if SUBST_AWARE and c == "`":
+            e = _scan_backtick_end(command, i)
+            if e != -1:
+                buf.extend(command[i:e])
+                i = e
+                continue
 
         # Check two-char operators first
         two = command[i : i + 2]
@@ -329,6 +501,12 @@ def tokenize_cmd(segment):
                 cur.append('"')
                 i += 2
                 continue
+            if SUBST_AWARE and segment.startswith("$(", i):
+                e = _scan_subst_end(segment, i)
+                if e != -1:
+                    cur.append(segment[i:e])
+                    i = e
+                    continue
             if c == '"':
                 quote = None
             else:
@@ -341,6 +519,20 @@ def tokenize_cmd(segment):
             in_tok = True
             i += 1
             continue
+        if SUBST_AWARE and segment.startswith("$(", i):
+            e = _scan_subst_end(segment, i)
+            if e != -1:
+                cur.append(segment[i:e])
+                in_tok = True
+                i = e
+                continue
+        if SUBST_AWARE and c == "`":
+            e = _scan_backtick_end(segment, i)
+            if e != -1:
+                cur.append(segment[i:e])
+                in_tok = True
+                i = e
+                continue
         if c in (" ", "\t", "\r"):
             if in_tok:
                 tokens.append("".join(cur))
@@ -366,14 +558,37 @@ def tokenize_cmd(segment):
     return tokens
 
 
+# Shell keywords that start a compound command; the command after them runs as usual.
+COMPOUND_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "("}
+# Runners that take their own options, then run the rest of the line as a command.
+_RUNNER_VALUE_FLAGS = {
+    "exec": {"-a"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "xargs": {"-n", "--max-args", "-I", "-i", "--replace", "-L", "-l", "--max-lines", "-P", "--max-procs",
+              "-d", "--delimiter", "-a", "--arg-file", "-E", "-e", "--eof", "-s", "--max-chars"},
+}
+
+
 def strip_command_prefixes(tokens):
-    """Strip leading VAR=val assignments, env, command, nohup, time, sudo, & (PS call op)."""
+    """Strip leading VAR=val assignments, env, command, nohup, time, & (PS call op), compound-command
+    keywords (then, do, else, {, (, !) and runners (exec, timeout, nice, xargs) with their options."""
     i = 0
+    opened = 0
+    tokens = list(tokens)
     while i < len(tokens):
         t = tokens[i]
         low = basename_lower(t)
         if t in ("&", "."):
             i += 1
+            continue
+        if t in COMPOUND_KEYWORDS:
+            opened += t == "("
+            i += 1
+            continue
+        if t.startswith("(") and len(t) > 1 and not t.startswith("(("):
+            tokens[i] = t[1:]
+            opened += 1
             continue
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", t):
             i += 1
@@ -386,8 +601,46 @@ def strip_command_prefixes(tokens):
                 else:
                     i += 1
             continue
+        if low in _RUNNER_VALUE_FLAGS:
+            value_flags = _RUNNER_VALUE_FLAGS[low]
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
+                flag = tokens[i].split("=", 1)[0]
+                if flag in value_flags and "=" not in tokens[i] and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+            if low == "timeout" and i < len(tokens) and re.fullmatch(r"\d+(\.\d+)?[smhd]?", tokens[i]):
+                i += 1                                                     # the duration
+            continue
         break
-    return tokens[i:]
+    rest = tokens[i:]
+    # Drop the closers that match what was stripped: `(git push origin main)`, `( cmd )`, `{ cmd; }`.
+    while opened and rest:
+        last = rest[-1]
+        if last == ")":
+            rest = rest[:-1]
+            opened -= 1
+        elif last.endswith(")") and last.count(")") > last.count("("):
+            rest = rest[:-1] + [last[:-1]] if last[:-1] else rest[:-1]
+            opened -= 1
+        else:
+            break
+    if rest and rest[-1] == "}":
+        rest = rest[:-1]
+    return rest
+
+
+def ran_through_xargs(raw_tokens, head="git"):
+    """True when `xargs` comes before the first `head` token, so the command gets extra arguments
+    from stdin that the guard can't see."""
+    for t in raw_tokens:
+        low = basename_lower(t)
+        if low in (head, head + ".exe"):
+            return False
+        if low == "xargs":
+            return True
+    return False
 
 
 # ------------------------------------------------------------------ wrapper unwrapping
@@ -527,6 +780,14 @@ def extract_wrapped_commands(command, depth=0):
             )
         )
         return commands, interp_snippets, flags
+
+    # $(...) and backtick command substitutions run as commands of their own (B4).
+    if SUBST_AWARE:
+        for inner in extract_substitutions(command):
+            sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(inner, depth + 1)
+            commands.extend(sub_cmds)
+            interp_snippets.extend(sub_interp)
+            flags.extend(sub_flags)
 
     segs = split_segments(command)
     for idx, (seg, next_op) in enumerate(segs):
@@ -1067,24 +1328,35 @@ def check_shared_checkout(command, cwd, config):
         )
         if sub == "switch":
             return "deny", f"Blocked: `git switch` in a shared checkout. {reason_tail}"
+        whole_tree = (".", "./", "*", ":/", ":/*", ":.")
         if sub == "checkout":
-            # Allow restoring a specific file via `git checkout -- <path>` unless <path> is `.`
+            # Only `git checkout [<rev>] -- <paths>` with real paths is allowed. Without `--` the first
+            # argument may be a branch (`feat/x` has a slash too), so it's held (X3).
             if "--" in rest:
+                before = rest[: rest.index("--")]
                 after = rest[rest.index("--") + 1 :]
-                if after and not any(a in (".", "./", "*") for a in after):
+                if any(a in ("-b", "-B", "--orphan", "-t", "--track", "--detach") for a in before):
+                    return "deny", f"Blocked: `git checkout` branch switch in a shared checkout. {reason_tail}"
+                if after and not any(a in whole_tree for a in after):
                     continue
                 return "deny", f"Blocked: `git checkout -- .` discards working tree changes in a shared checkout. {reason_tail}"
-            # Allow single-path file checkout like `git checkout .claude/settings.json` only if it clearly has `/`
-            # and no branch creation flags; deny branch switches and anchored `git checkout .`
-            if any(a in ("-b", "-B", "--orphan", "-t", "--track") for a in rest):
-                return "deny", f"Blocked: `git checkout` branch switch in a shared checkout. {reason_tail}"
+            if any(a in ("--ours", "--theirs") for a in rest):
+                pos = [a for a in rest if not a.startswith("-")]
+                if pos and not any(a in whole_tree for a in pos):
+                    continue                         # conflict resolution: paths only, can't switch branch
+            return "deny", (
+                "Blocked: `git checkout` without `--` can switch branches in a shared checkout; to restore a "
+                f"file, use `git checkout -- <path>`. {reason_tail}"
+            )
+        if sub == "restore":
             pos = [a for a in rest if not a.startswith("-")]
-            if not pos or any(a in (".", "./", "*") for a in pos):
-                return "deny", f"Blocked: `git checkout .` in a shared checkout. {reason_tail}"
-            # Single file path with slash (e.g., `.claude/settings.json`) and no ref-like single word
-            if len(pos) == 1 and ("/" in pos[0] or "\\" in pos[0]) and not pos[0].startswith(("origin/", "refs/")):
-                continue
-            return "deny", f"Blocked: `git checkout` in a shared checkout. {reason_tail}"
+            if not pos or any(a in whole_tree for a in pos):
+                return "deny", f"Blocked: `git restore .` discards working tree changes in a shared checkout. {reason_tail}"
+        if sub in ("rebase", "merge"):
+            return "deny", f"Blocked: `git {sub}` rewrites the branch checked out in a shared checkout. {reason_tail}"
+        if sub == "pull" and any(a in ("-r", "--rebase") or a.startswith("--rebase=") for a in rest) \
+                and not any(a in ("--no-rebase", "--rebase=false") for a in rest):
+            return "deny", f"Blocked: `git pull --rebase` rewrites the branch checked out in a shared checkout. {reason_tail}"
         if sub == "reset" and any(a == "--hard" for a in rest):
             return "deny", f"Blocked: `git reset --hard` in a shared checkout. {reason_tail}"
         if sub == "clean" and any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]) for a in rest):
