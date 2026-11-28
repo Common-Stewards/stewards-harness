@@ -93,6 +93,9 @@ def _resolve_base_ref(root):
     return ""
 
 
+_GH_PR_MERGE_RE = re.compile(r"^Merge [0-9a-f]{7,40} into [0-9a-f]{7,40}$")
+
+
 def scan_git_commits(root, forbidden_terms=(), max_commits=200, base_ref=None, all_commits=False):
     findings = []
     if not (root / ".git").exists():
@@ -107,7 +110,7 @@ def scan_git_commits(root, forbidden_terms=(), max_commits=200, base_ref=None, a
         cmd.append(rev_range)
     elif max_commits and max_commits > 0:
         cmd.extend(["-n", str(max_commits)])
-    cmd.append("--format=%H|%an|%ae|%cn|%ce|%s")
+    cmd.append("--format=%H|%P|%an|%ae|%cn|%ce|%s")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
     except (OSError, subprocess.SubprocessError) as exc:
@@ -117,10 +120,13 @@ def scan_git_commits(root, forbidden_terms=(), max_commits=200, base_ref=None, a
     for line in proc.stdout.splitlines():
         if not line.strip():
             continue
-        parts = line.split("|", 5)
-        if len(parts) < 6:
+        parts = line.split("|", 6)
+        if len(parts) < 7:
             continue
-        sha, an, ae, cn, ce, subject = parts
+        sha, parents, an, ae, cn, ce, subject = parts
+        # Skip GitHub's synthetic PR merge preview commit (refs/pull/*/merge); PR commits are scanned directly.
+        if len(parents.split()) > 1 and cn == "GitHub" and ce == "noreply@github.com" and _GH_PR_MERGE_RE.match(subject):
+            continue
         short = sha[:8]
         # Scan authors/committers/subject together for secrets, emails, paths, and forbidden terms
         meta = f"{an} <{ae}> {cn} <{ce}> {subject}"

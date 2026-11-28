@@ -4,6 +4,7 @@
 Run: python scripts/test_check_public_safety.py
 """
 import io
+import os
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,32 @@ class CheckPublicSafetyTests(unittest.TestCase):
         code, out = run_cli(str(self.root), "--all-commits")
         self.assertEqual(code, 1)
         self.assertIn("matched real_email", out)
+
+        # Synthetic GitHub PR merge commit (Merge <sha> into <sha> committed by GitHub) is skipped
+        subprocess.run(["git", "checkout", "-b", "pr-branch"], cwd=self.root, check=True, capture_output=True)
+        (self.root / "README.md").write_text("pr branch edit\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-m", "pr commit"], cwd=self.root, check=True, capture_output=True)
+        pr_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        tree_sha = subprocess.run(
+            ["git", "rev-parse", "HEAD^{tree}"], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        synth_env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "gh-user",
+            "GIT_AUTHOR_EMAIL": "gh-user" + "@" + "personaldomain.com",
+            "GIT_COMMITTER_NAME": "GitHub",
+            "GIT_COMMITTER_EMAIL": "noreply@github.com",
+        }
+        synth_sha = subprocess.run(
+            ["git", "commit-tree", tree_sha, "-p", head_sha, "-p", pr_sha, "-m", f"Merge {pr_sha} into {head_sha}"],
+            cwd=self.root, check=True, capture_output=True, text=True, env=synth_env,
+        ).stdout.strip()
+        subprocess.run(["git", "checkout", synth_sha], cwd=self.root, check=True, capture_output=True)
+        code, out = run_cli(str(self.root))
+        self.assertEqual(code, 0, out)
 
 
 if __name__ == "__main__":
