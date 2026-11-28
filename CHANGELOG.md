@@ -15,6 +15,12 @@ Every change to a skill, agent, hook, script or template updates the affected pl
   - **Indirect delete & path protection (`F4`/`X5`):** Expanded `$HOME` / `$env:USERPROFILE` / `%USERPROFILE%` and fixed `~/.claude*` & `/c/*`; added guards for `-LiteralPath:`, `Get-ChildItem | Remove-Item`, `find -delete`/`-exec rm`, `rclone purge|sync|delete|move`, `git -C ... clean -f`, `fs.promises.rm`, and `shutil.move`/`os.rename`.
 - **P5 §6 anti-bypass & public-safety hardening (`F8`/`F9`/`X7`):** Upgraded `plugins/team-harness/scripts/check_skills.py` (+ `test_check_skills.py`) with P5 §6 anti-bypass and leak rules; upgraded `scripts/check_public_safety.py` (+ `test_check_public_safety.py`) to scan `evals/`, support `--forbidden-terms <list-or-file>` and `STEWARDS_FORBIDDEN_TERMS`, scan git commit authors/emails/messages, and catch non-UTF-8/binary surprises; pinned `@anthropic-ai/claude-code@2.1.332` and added all unit tests to `.github/workflows/check.yml`.
 
+## 0.3.2
+
+Minor skill addition to `team-harness` for opt-in local Ollama routing. Other plugins and guard hooks are unchanged.
+
+- **New `local-llm` skill (`plugins/team-harness/skills/local-llm/SKILL.md`).** Guides agents on when to delegate zero-egress private tasks, high-volume Bucket 2 classification/log distillation, or quota-crunch subtasks to local Ollama (`127.0.0.1:11434`), gracefully accommodates teammates without local Ollama and mobile/web/cloud sessions (silent cloud fallback for standard tasks; fail-closed for zero-egress private data; never auto-installs Ollama or pulls models), enforces ephemeral server startup/shutdown (never leaving inference servers running indefinitely) plus `keep_alive: 0` unloading and mutex serialization, and encodes laptop hardware guardrails (`num_gpu: 0` + thread cap + free-RAM preflight for large MoE/multimodal models) and deterministic post-model verification.
+
 ## 0.3.1
 
 Patch release for `team-harness` before the marketplace cutover. Other plugins are unchanged.
