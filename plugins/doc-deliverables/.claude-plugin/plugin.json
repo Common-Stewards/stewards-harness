@@ -1,18 +1,18 @@
 {
   "name": "doc-deliverables",
-  "displayName": "Document Deliverables",
-  "version": "0.1.0",
-  "license": "Apache-2.0",
-  "description": "Progressive-disclosure guides and environment checks for creating, editing, and visually verifying .docx, .xlsx, and .pdf deliverables.",
+  "version": "0.2.0",
+  "description": "Apache-2.0 .docx, .xlsx, and .pdf creation, inspection, and verification skills adapted for Windows, markitdown, LibreOffice recalc.py, and repo-level document guards.",
   "author": {
     "name": "Common Stewards"
   },
   "repository": "https://github.com/Common-Stewards/stewards-harness",
+  "license": "Apache-2.0",
   "keywords": [
     "docx",
     "xlsx",
     "pdf",
     "documents",
-    "deliverables"
+    "markitdown",
+    "libreoffice"
   ]
 }

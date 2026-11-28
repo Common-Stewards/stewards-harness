@@ -199,12 +199,19 @@ def segments(command):
     return [seg for seg, _ in unwrap.split_segments(command)]
 
 
-def pushes_to_default(command, cwd, branch_of=current_branch):
-    """True when `command` holds a git push that would update main or master of any repository."""
+_PUSH_VAL_FLAGS = {"--repo", "--receive-pack", "--exec", "-o", "--push-option", "--upload-pack"}
+
+
+def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
+    """True when `command` holds a git push that would update main/master or configured protected branches."""
+    protected_branches = PROTECTED | (set(config.protected_branches) if config else set())
     folder = cwd
-    for seg, next_op in unwrap.split_segments(command):
+    for seg, next_op in unwrap.iter_expanded_segments(command):
         raw = unwrap.tokenize_cmd(seg)
         w = unwrap.strip_command_prefixes(raw)
+        if not w:
+            continue
+        w = unwrap.strip_redirections(w)
         if not w:
             continue
         head = unwrap.basename_lower(w[0])
@@ -218,51 +225,141 @@ def pushes_to_default(command, cwd, branch_of=current_branch):
             continue
         if head not in ("git", "git.exe"):
             continue
-        if "push" not in w[1:]:
-            continue
-        push_idx = w.index("push", 1)
+
+        # Parse global git options before subcommand (-C, -c alias.<x>=..., --git-dir, etc.)
         where = folder
-        pre = w[1:push_idx]
-        if "-C" in pre and pre.index("-C") + 1 < len(pre):
-            where = to_windows(pre[pre.index("-C") + 1])
-            where = where if absolute(where) else os.path.join(folder, where)
-        args = w[push_idx + 1:]
-        flags = [a for a in args if a.startswith("-")]
-        plain = [a for a in args if not a.startswith("-")]
+        aliases = {}
+        i = 1
+        while i < len(w) and w[i].startswith("-"):
+            opt = w[i]
+            if opt == "-C" and i + 1 < len(w):
+                target = to_windows(w[i + 1])
+                where = target if absolute(target) else os.path.join(folder, target)
+                i += 2
+                continue
+            if opt == "-c" and i + 1 < len(w):
+                kv = w[i + 1]
+                if kv.lower().startswith("alias.") and "=" in kv:
+                    aname, aval = kv[6:].split("=", 1)
+                    aliases[aname.strip()] = aval.strip()
+                i += 2
+                continue
+            if opt.startswith("-c") and "=" in opt:
+                kv = opt[2:]
+                if kv.lower().startswith("alias."):
+                    aname, aval = kv[6:].split("=", 1)
+                    aliases[aname.strip()] = aval.strip()
+                i += 1
+                continue
+            if opt in ("--git-dir", "--work-tree", "--namespace", "--super-prefix") and i + 1 < len(w):
+                i += 2
+                continue
+            i += 1
+        if i >= len(w):
+            continue
+
+        sub = w[i]
+        rest = w[i + 1 :]
+        if sub in aliases:
+            aval = aliases[sub]
+            if aval.startswith("!"):
+                if pushes_to_default(aval[1:], where, branch_of=branch_of, config=config):
+                    return True
+                continue
+            expanded_alias = unwrap.tokenize_cmd(aval)
+            if expanded_alias:
+                sub = expanded_alias[0]
+                rest = expanded_alias[1:] + rest
+        if sub != "push":
+            continue
+
+        flags = []
+        plain = []
+        has_repo_flag = False
+        j = 0
+        while j < len(rest):
+            a = rest[j]
+            if a == "--":
+                plain.extend(rest[j + 1 :])
+                break
+            if a.startswith("--repo=") or a == "--repo":
+                has_repo_flag = True
+            if a in _PUSH_VAL_FLAGS and j + 1 < len(rest):
+                flags.append(a)
+                j += 2
+                continue
+            if a.startswith("-"):
+                flags.append(a)
+            else:
+                plain.append(a)
+            j += 1
+
         if any(f in ("--all", "--mirror") for f in flags):
             return True
-        refspecs = plain[1:]
-        if not refspecs:                                      # a bare push sends the current branch
-            if branch_of(where) in PROTECTED:
+        refspecs = plain if has_repo_flag else plain[1:]
+        if not refspecs:                                      # bare push sends the current branch unless --tags only
+            if "--tags" in flags:
+                continue
+            if branch_of(where) in protected_branches:
                 return True
             continue
         for spec in refspecs:
             dest = spec.lstrip("+").split(":")[-1].replace("refs/heads/", "")
-            if dest in PROTECTED or (dest == "HEAD" and branch_of(where) in PROTECTED):
+            if dest in protected_branches or (dest in ("HEAD", "@") and branch_of(where) in protected_branches):
                 return True
     return False
 
 
 PRODUCTION = [
-    (re.compile(r"\b(npm|pnpm|yarn)\s+(run\s+)?prod:"), "a production script (prod:*)"),
+    (re.compile(r"\b(npm|pnpm|yarn|bun)\s+(?:(?:run|run-script)\s+)?prod:"), "a production script (prod:*)"),
     (re.compile(r"\bscripts[/\\]prod-[\w-]+\.m?js\b"), "a production script"),
-    (re.compile(r"\bwrangler\b.*--env[ =](production|prod)\b"), "a wrangler command against production"),
+    (re.compile(r"\bwrangler\b.*(?:-e|--env)[ =](production|prod)\b"), "a wrangler command against production"),
+    (re.compile(r"\bwrangler\s+pages\s+(?:deploy|publish)\b.*--branch[ =](main|master)\b"), "a wrangler pages deploy to main/master"),
     (re.compile(r"\bgh\s+repo\s+(edit|create)\b.*--(visibility[ =])?public\b"), "making a repository public"),
 ]
 
+_NON_EXEC_INSPECT_HEADS = {
+    "cat", "head", "tail", "less", "more", "bat", "type", "get-content", "gc",
+    "ls", "dir", "stat", "wc", "file", "test-path", "split-path", "resolve-path",
+}
+_NON_EXEC_GIT_SUBS = unwrap.NON_WRAPPER_GIT_SUBS | {
+    "add", "stage", "reset", "restore", "status", "blame", "ls-files", "check-ignore", "rm", "mv",
+}
+_WRANGLER_READONLY_SUBS = {"tail", "whoami", "dev", "types", "version", "list"}
+
+
+def _is_readonly_wrangler(tokens):
+    if "wrangler" not in [unwrap.basename_lower(t) for t in tokens]:
+        return False
+    idx = [unwrap.basename_lower(t) for t in tokens].index("wrangler")
+    rest = [t.lower() for t in tokens[idx + 1 :] if not t.startswith("-")]
+    if not rest:
+        return False
+    if rest[0] in _WRANGLER_READONLY_SUBS:
+        return True
+    if rest[:2] in (["deployments", "list"], ["d1", "info"], ["queues", "list"]):
+        return True
+    if rest[:3] in (["kv", "key", "get"], ["kv", "key", "list"], ["r2", "object", "get"], ["pages", "deployment", "list"], ["pages", "project", "list"]):
+        return True
+    return False
+
 
 def _check_production_segments(command):
-    for seg, next_op in unwrap.split_segments(command):
+    for seg, next_op in unwrap.iter_expanded_segments(command):
         tokens = unwrap.strip_command_prefixes(unwrap.tokenize_cmd(seg))
         if not tokens:
             continue
         head = unwrap.basename_lower(tokens[0])
         if head in unwrap.NON_WRAPPER_TEXT_HEADS and next_op != "|":
             continue
-        if head in ("git", "git.exe") and len(tokens) > 1 and tokens[1] in unwrap.NON_WRAPPER_GIT_SUBS:
+        if head in _NON_EXEC_INSPECT_HEADS:
+            continue
+        if head in ("git", "git.exe") and len(tokens) > 1 and tokens[1] in _NON_EXEC_GIT_SUBS:
             continue
         for pattern, what in PRODUCTION:
             if pattern.search(seg):
+                if "wrangler" in what and _is_readonly_wrangler(tokens):
+                    continue
                 return (
                     "ask",
                     f"This runs {what}, which the project's merge policy keeps for the owner. It needs a "
@@ -272,7 +369,11 @@ def _check_production_segments(command):
 
 
 _GH_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_GH_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+_GH_API_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field"}
+_GH_API_VAL_FLAGS = {
+    "-H", "--header", "-q", "--jq", "-t", "--template",
+    "--hostname", "--cache", "-p", "--preview",
+}
 _GH_PROTECTED_API = [
     (re.compile(r"(^|/)branches/[^/\s]+/protection\b"), "changes branch protection"),
     (re.compile(r"(^|/)rulesets\b"), "changes repository rulesets"),
@@ -280,39 +381,130 @@ _GH_PROTECTED_API = [
 ]
 
 
-def _check_github_writes(command):
-    """`gh pr merge --admin` and `gh api` writes that touch the default branch or its protection (X4)."""
-    for seg, next_op in unwrap.split_segments(command):
+def _check_github_writes(command, config=None, cwd=""):
+    """Hold `gh pr merge --admin`, owner-only `gh pr merge`, and `gh api` default-branch/protection writes."""
+    protected_branches = PROTECTED | (set(config.protected_branches) if config else set())
+    folder = unwrap.to_windows(cwd) if cwd else ""
+    for seg, next_op in unwrap.iter_expanded_segments(command):
         t = unwrap.strip_command_prefixes(unwrap.tokenize_cmd(seg))
-        if len(t) < 2 or unwrap.basename_lower(t[0]) not in ("gh", "gh.exe"):
+        if not t:
             continue
-        if t[1] == "pr" and len(t) > 2 and t[2] == "merge" and "--admin" in t[3:]:
-            return ("ask", "`gh pr merge --admin` skips the branch's required checks and reviews. It needs a "
-                           "person's yes in this conversation.")
-        if t[1] != "api":
+        head = unwrap.basename_lower(t[0])
+        if head in ("cd", "pushd", "set-location", "sl") and len(t) > 1:
+            target = to_windows(t[-1])
+            folder = target if absolute(target) or not folder else os.path.join(folder, target)
             continue
-        args = t[2:]
+        if head in unwrap.NON_WRAPPER_TEXT_HEADS and next_op != "|":
+            continue
+        if head not in ("gh", "gh.exe"):
+            continue
+
+        # Skip leading gh global flags such as -R/--repo/-h/--hostname before the subcommand.
+        idx = 1
+        while idx < len(t) and t[idx].startswith("-"):
+            if t[idx] in ("-R", "--repo", "-h", "--hostname") and idx + 1 < len(t):
+                idx += 2
+            else:
+                idx += 1
+        if idx >= len(t):
+            continue
+
+        if t[idx] == "pr" and idx + 1 < len(t) and t[idx + 1] == "merge":
+            merge_args = t[idx + 2 :]
+            if "--admin" in merge_args:
+                return ("ask", "`gh pr merge --admin` skips the branch's required checks and reviews. It needs a "
+                               "person's yes in this conversation.")
+            if unwrap.is_owner_only_merge_dir(folder, config, base_cwd=cwd):
+                return ("ask", "This repository's `.claude/harness.md` requires the owner/admin to approve every "
+                               "merge. `gh pr merge` needs a person's yes in this conversation.")
+            continue
+
+        if t[idx] != "api":
+            continue
+        args = t[idx + 1 :]
         method = None
-        for k, a in enumerate(args):
+        endpoint = ""
+        branch_fields = []
+        has_write_flag = False
+        k = 0
+        while k < len(args):
+            a = args[k]
+            if a == "--":
+                k += 1
+                continue
             if a in ("-X", "--method") and k + 1 < len(args):
                 method = args[k + 1].upper()
-            elif a.startswith("--method="):
+                k += 2
+                continue
+            if a.startswith("--method="):
                 method = a.split("=", 1)[1].upper()
-            elif a.startswith("-X") and len(a) > 2:
+                k += 1
+                continue
+            if a.startswith("-X") and len(a) > 2:
                 method = a[2:].upper()
-        if method is None and any(a in _GH_FIELD_FLAGS or a.split("=", 1)[0] in _GH_FIELD_FLAGS for a in args):
+                k += 1
+                continue
+            if a in _GH_API_FIELD_FLAGS and k + 1 < len(args):
+                has_write_flag = True
+                val = args[k + 1]
+                if val.startswith("branch="):
+                    branch_fields.append(val.split("=", 1)[1])
+                k += 2
+                continue
+            if a.startswith(("-f", "-F")) and len(a) > 2:
+                has_write_flag = True
+                val = a[2:]
+                if val.startswith("branch="):
+                    branch_fields.append(val.split("=", 1)[1])
+                k += 1
+                continue
+            if a.startswith(("--field=", "--raw-field=")):
+                has_write_flag = True
+                val = a.split("=", 1)[1]
+                if val.startswith("branch="):
+                    branch_fields.append(val.split("=", 1)[1])
+                k += 1
+                continue
+            if a == "--input" and k + 1 < len(args):
+                has_write_flag = True
+                k += 2
+                continue
+            if a.startswith("--input="):
+                has_write_flag = True
+                k += 1
+                continue
+            if a in _GH_API_VAL_FLAGS and k + 1 < len(args):
+                k += 2
+                continue
+            if a.startswith("-"):
+                k += 1
+                continue
+            if not endpoint and "/" in a and "=" not in a:
+                endpoint = a
+            elif a.startswith("branch="):
+                branch_fields.append(a.split("=", 1)[1])
+            k += 1
+
+        if method is None and has_write_flag:
             method = "POST"
         if method not in _GH_WRITE_METHODS:
             continue
-        endpoint = next((a for a in args if not a.startswith("-") and "/" in a), "")
         for pattern, what in _GH_PROTECTED_API:
             if pattern.search(endpoint):
                 return ("ask", f"This GitHub API call {what}, which skips review. It needs a person's yes in "
                                "this conversation.")
-        if re.search(r"(^|/)contents/", endpoint) and any(
-                re.fullmatch(r"branch=(main|master)", a) for a in args):
-            return ("ask", "This GitHub API call writes a file straight to the default branch, which skips "
-                           "review. It needs a person's yes in this conversation.")
+        m_ref = re.search(r"(^|/)git/refs/heads/([^/\s]+)", endpoint)
+        if m_ref and m_ref.group(2) in protected_branches:
+            return ("ask", "This GitHub API call moves a protected branch, which skips review. It needs a "
+                           "person's yes in this conversation.")
+        if re.search(r"(^|/)contents/", endpoint):
+            if any(b.strip().replace("refs/heads/", "") in protected_branches or not b.strip() for b in branch_fields):
+                return ("ask", "This GitHub API call writes a file straight to the default branch, which skips "
+                               "review. It needs a person's yes in this conversation.")
+            if method in ("PUT", "DELETE") and not branch_fields:
+                return ("ask", "This GitHub API call writes to `contents/` without specifying a non-default "
+                               "`branch=<name>`, so it writes straight to the default branch. It needs a person's "
+                               "yes in this conversation.")
     return None, ""
 
 
@@ -372,9 +564,9 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
             pass
 
     for cmd in all_cmds:
-        if "push" in cmd and "git" in cmd:
+        if "git" in cmd or "$" in cmd:
             try:
-                if pushes_to_default(cmd, cwd, branch_of=branch_of):
+                if pushes_to_default(cmd, cwd, branch_of=branch_of, config=cfg):
                     verdict = _pick_stricter(
                         verdict,
                         (
@@ -398,7 +590,7 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
             pass
 
         try:
-            verdict = _pick_stricter(verdict, _check_github_writes(cmd))
+            verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
         except Exception:
             pass
 

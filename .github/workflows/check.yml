@@ -21,17 +21,20 @@ jobs:
           python plugins/team-harness/scripts/test_unwrap.py
           python plugins/team-harness/scripts/test_check_skills.py
           python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
-      - name: Check skills and agents
+          python plugins/doc-deliverables/scripts/test_check_doc_deps.py
+          python scripts/test_check_public_safety.py
+      - name: Check skills, agents, anti-bypass rules, and leaks
         run: python plugins/team-harness/scripts/check_skills.py .
-      - name: Public-safety scan
+      - name: Public-safety scan (files, evals, and git commits)
+        env:
+          STEWARDS_FORBIDDEN_TERMS: ${{ secrets.STEWARDS_FORBIDDEN_TERMS }}
         run: python scripts/check_public_safety.py .
       - name: Version bumped when behavior changed
         if: github.event_name == 'pull_request'
         run: python scripts/check_version.py "origin/${{ github.base_ref }}"
-      - name: Validate marketplace and plugins
+      - name: Validate marketplace and all 5 plugins (pinned CLI)
         run: |
-          npx -y @anthropic-ai/claude-code plugin validate .
-          npx -y @anthropic-ai/claude-code plugin validate plugins/team-harness
-          npx -y @anthropic-ai/claude-code plugin validate plugins/skill-shell-guard
-          npx -y @anthropic-ai/claude-code plugin validate plugins/ambition-kit
-          npx -y @anthropic-ai/claude-code plugin validate plugins/doc-deliverables
+          npx -y @anthropic-ai/claude-code@2.1.332 plugin validate --strict .
+          for p in team-harness skill-shell-guard ambition-kit doc-deliverables seo-geo; do
+            npx -y @anthropic-ai/claude-code@2.1.332 plugin validate --strict "plugins/$p"
+          done

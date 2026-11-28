@@ -1,0 +1,18 @@
+{
+  "name": "seo-geo",
+  "version": "0.1.0",
+  "description": "Containerized SEOmator audit skill plus 7 curated, vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers.",
+  "author": {
+    "name": "Common Stewards"
+  },
+  "repository": "https://github.com/Common-Stewards/stewards-harness",
+  "license": "MIT",
+  "keywords": [
+    "seo",
+    "geo",
+    "audit",
+    "astro",
+    "internal-linking",
+    "redirects"
+  ]
+}

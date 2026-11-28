@@ -1,7 +1,23 @@
-# Document Deliverables Plugin
+# Document Deliverables (`doc-deliverables@stewards-market`)
 
-Progressive-disclosure guides and local environment checks for generating, surgically editing, recalculating, and visually QA'ing `.docx`, `.xlsx`, and `.pdf` deliverables.
+Apache-2.0 `.docx`, `.xlsx`, and `.pdf` creation, inspection, and verification skills adapted from `anthropics/skills` for Windows, `markitdown`, LibreOffice `recalc.py`, and repository-level document guards.
 
-Provides the `doc-deliverables` skill, focused single-level reference files (`references/docx.md`, `references/xlsx.md`, `references/pdf.md`), and `scripts/check_doc_deps.py` to detect missing Python packages, CLI converters (`soffice`, `pdftoppm`, `pandoc`, `qpdf`), or Windows Store Python alias stubs before building reports.
+## Install
 
-Enable `doc-deliverables@stewards-market` in `.claude/settings.json` and invoke `doc-deliverables:doc-deliverables` whenever authoring or auditing Office documents and PDFs.
+```text
+/plugin install doc-deliverables --marketplace Common-Stewards/stewards-harness
+```
+
+## Contents
+
+- `skills/docx/SKILL.md` (`doc-deliverables:docx`) — create via `docx` (npm), read via `markitdown`/`pandoc`, edit safely via Python `zipfile` or repo document-guard helpers, verify visually via LibreOffice + `pdftoppm`.
+- `skills/xlsx/SKILL.md` (`doc-deliverables:xlsx`) — quick inspect via `markitdown`, dual-pass `openpyxl` reads, Excel-2007-safe formulas, mandatory `scripts/recalc.py` validation, and repo workbook-guard deference.
+- `skills/pdf/SKILL.md` (`doc-deliverables:pdf`) + `FORMS.md` + `REFERENCE.md` — extract text/tables (`markitdown`, `pdfplumber`, `pdftotext`), create (`reportlab` with `<sub>`/`<super>`), merge/split (`pypdf`, `qpdf`), and fill forms.
+- `scripts/check_doc_deps.py` — checks Python 3.9+, flags Windows Store `python`/`python3` App Execution Alias stubs, and reports availability of CLI/Python/Node document dependencies.
+- `scripts/recalc.py` & `scripts/office/soffice.py` — LibreOffice headless recalculation and PDF conversion adapted for Windows and sandboxed environments.
+
+## Check Dependencies
+
+```bash
+python plugins/doc-deliverables/scripts/check_doc_deps.py
+```

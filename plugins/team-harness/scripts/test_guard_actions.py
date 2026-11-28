@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for guard_actions.py (v0.2.0 baseline + v0.3.0 wrapper & scheduled-digest tests).
+"""Tests for guard_actions.py (baseline + 0.3.1 X6 + 0.4.0 F2/F3/F6/F10 hardening & F11 generic names).
 
 Run: python plugins/team-harness/scripts/test_guard_actions.py
 """
@@ -7,10 +7,12 @@ import base64
 import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import check_python_env  # noqa: E402
 import guard_actions as guard  # noqa: E402
 import unwrap  # noqa: E402
 
@@ -81,9 +83,14 @@ class Connectors(unittest.TestCase):
 class Shell(unittest.TestCase):
     def test_push_to_default_branch_waits(self):
         for command in ("git push origin main", "git push origin HEAD:master", "git push --all origin",
-                        "gh whoami && git push -u origin +x:refs/heads/main", "git -C ../site push origin main"):
+                        "gh whoami && git push -u origin +x:refs/heads/main", "git -C ../site push origin main",
+                        "git -c alias.p=push p origin main", "git push --repo=origin main",
+                        "git push origin main>/dev/null"):
             self.assertEqual(shell(command), "ask", command)
         self.assertEqual(shell("git push", branch="main"), "ask")
+        self.assertEqual(shell("git push origin @", branch="main"), "ask")
+        cfg_custom = unwrap.GuardConfig(protected_branches={"launch-branch"})
+        self.assertEqual(shell("git push origin launch-branch", config=cfg_custom), "ask")
 
     def test_wrapped_push_matches_direct_ask_verdict(self):
         """R2: wrapped pushes must return the same `ask` verdict as direct pushes."""
@@ -96,25 +103,43 @@ class Shell(unittest.TestCase):
             'echo "git push origin main" | bash',
             'bash <<< "git push origin main"',
             "python -c \"import subprocess; subprocess.run(['git', 'push', 'origin', 'main'])\"",
+            "python3.12 -c \"import os; os.system('git push origin main')\"",
             "node -e \"require('child_process').execSync('git push origin main')\"",
+            "eval 'git push origin main'",
+            "wsl git push origin main",
+            "echo main | xargs git push origin",
+            "Invoke-Command -ScriptBlock { git push origin main }",
+            "Start-Process git -ArgumentList 'push','origin','main' -Wait",
         ]
         for command in wrapped:
             self.assertEqual(shell(command), "ask", command)
 
-    def test_branch_pushes_go_ahead(self):
+    def test_branch_pushes_and_tags_go_ahead(self):
         for command in ("git push -u origin kb/topic", "git push", "git push origin HEAD:feat/main-menu",
                         "git log --oneline", "echo push to main",
                         'bash -c "git push -u origin feat/safe"'):
             self.assertIsNone(shell(command), command)
+        # F6: git push --tags while on main only pushes tags, not main
+        self.assertIsNone(shell("git push --tags", branch="main"))
 
     def test_production_waits_direct_and_wrapped(self):
-        for command in ("npm run prod:deploy", "npm run prod:seed", "node scripts/prod-deploy.mjs",
+        for command in ("npm run prod:deploy", "npm run-script prod:deploy", "npm run prod:seed",
+                        "node scripts/prod-deploy.mjs",
                         "npx wrangler d1 migrations apply DB --remote --env production",
+                        "npx wrangler deploy -e production",
+                        "npx wrangler pages deploy dist --branch main",
                         "wrangler deploy --env=prod", "gh repo edit example/repo --visibility public",
                         "gh repo create example/x --public",
                         'bash -c "npm run prod:deploy"',
                         'powershell -c "wrangler deploy --env production"'):
             self.assertEqual(shell(command), "ask", command)
+
+    def test_production_reads_and_staging_go_ahead(self):
+        """F6: inspecting prod scripts or tailing wrangler logs must not false-positive."""
+        for command in ("cat scripts/prod-deploy.mjs", "git add scripts/prod-deploy.mjs",
+                        "npx wrangler tail --env production",
+                        'npx wrangler deploy --env="" --var OPEN_ACCESS:true'):
+            self.assertIsNone(shell(command), command)
 
     def test_gh_auth_switch_asks_direct_and_wrapped(self):
         """R5: gh auth switch -> ask (not deny), direct or wrapped."""
@@ -125,19 +150,37 @@ class Shell(unittest.TestCase):
         self.assertIsNone(shell("gh auth token --user example"))
         self.assertIsNone(shell("gh auth status"))
 
+    def test_github_writes_and_owner_only_merge(self):
+        self.assertIsNone(shell("gh pr merge 12 --squash"))
+        self.assertEqual(shell("gh pr merge 12 --squash --admin"), "ask")
+        owner_cfg = unwrap.GuardConfig(repo_owner_only_merge=True)
+        self.assertEqual(shell("gh pr merge 12 --squash", config=owner_cfg), "ask")
+        self.assertEqual(guard._check_github_writes("gh pr merge 12", owner_cfg)[0], "ask")
+        self.assertEqual(
+            shell("gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=Zg== -fbranch=main"),
+            "ask",
+        )
+        self.assertEqual(
+            shell("gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=Zg=="),
+            "ask",
+        )
+        self.assertIsNone(
+            shell("gh api -X PUT repos/o/r/contents/a.txt -f message=m -f content=Zg== --field=branch=feat/x")
+        )
+
     def test_preview_and_demo_go_ahead(self):
         for command in ("npm run build:local", "npm run demo:deploy", "wrangler dev",
                         "npx wrangler d1 migrations apply DB --remote --env demo", "gh repo view"):
             self.assertIsNone(shell(command), command)
 
-    def test_scheduled_digest_must_pass_cases(self):
-        """B1: a scheduled feed-digest task's calls must never be held or refused."""
+    def test_scheduled_feed_script_must_pass_cases(self):
+        """F11: standard -File PowerShell scripts and Gmail drafts must never be held or refused."""
         self.assertIsNone(mcp("claude_ai_Gmail", "create_draft", {"to": "team@example.org", "subject": "Digest"}))
         for tool_name in ("Bash", "PowerShell"):
             for cmd in (
-                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-Feeds.ps1 -MarkSeen",
-                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-Feeds.ps1",
-                r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".claude\scripts\Get-Feeds.ps1" -MarkSeen',
+                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-FeedDigest.ps1 -MarkSeen",
+                r"powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Get-FeedDigest.ps1",
+                r'powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".claude\scripts\Get-FeedDigest.ps1" -MarkSeen',
             ):
                 decision, reason = guard.decide(
                     {"tool_name": tool_name, "tool_input": {"command": cmd}, "cwd": "C:/repo"},
@@ -163,6 +206,33 @@ class ConnectorGaps031(unittest.TestCase):
                     "INSERT INTO t VALUES (1)", "UPDATE t SET a = 1 WHERE id = 2"):
             self.assertIsNone(mcp("cloudflare", "d1_database_query", {"database_id": "x", "sql": sql}), sql)
         self.assertIsNone(mcp("0a1b2c3d-0000", "get_values", {}))
+
+
+class PythonEnvCheckTests(unittest.TestCase):
+    def test_f10_warns_on_missing_python_stub_and_missing_guard_json(self):
+        with tempfile.TemporaryDirectory() as td:
+            _, warns = check_python_env.check_env(
+                executable=r"C:\Users\example\AppData\Local\Microsoft\WindowsApps\python.exe",
+                version_info=(3, 13, 0),
+                which_fn=lambda cmd: {"python": None, "python3": r"C:\Users\example\AppData\Local\Microsoft\WindowsApps\python3.exe"}.get(cmd),
+                env={"CLAUDE_CONFIG_DIR": td},
+                isfile_fn=lambda _: False,
+            )
+            joined = "\n".join(warns)
+            self.assertIn("WindowsApps", joined)
+            self.assertIn("not found on PATH", joined)
+            self.assertIn("guard.json", joined)
+
+    def test_f10_clean_when_python_and_guard_json_present(self):
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "guard.json").write_text("{}", encoding="utf-8")
+            _, warns = check_python_env.check_env(
+                executable=r"C:\Python313\python.exe",
+                version_info=(3, 13, 15),
+                which_fn=lambda cmd: r"C:\Python313\python.exe" if cmd == "python" else None,
+                env={"CLAUDE_CONFIG_DIR": td},
+            )
+            self.assertEqual(warns, [])
 
 
 class Main(unittest.TestCase):

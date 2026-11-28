@@ -1,6 +1,20 @@
 {
-  "description": "Team harness guard: connector actions that reach people or can't be undone, pushes to the default branch, production commands, gh auth switch and wrapped forms wait for a person's yes; ad-platform writes and destructive ops on protected paths are refused.",
+  "description": "Team harness guard: SessionStart checks Python and guard.json (fail-open); PreToolUse holds connector actions that reach people or can't be undone, pushes to the default branch, production commands, gh auth switch, and wrapped forms for a person's yes while refusing ad-platform writes and destructive ops on protected paths.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/check_python_env.py"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "mcp__.*|Bash|PowerShell",
