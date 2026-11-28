@@ -313,6 +313,73 @@ def _find_unquoted_heredoc(line):
     return None
 
 
+def _heredoc_delim_quoted(line):
+    """True when the heredoc delimiter on `line` is quoted (`<<'EOF'` or `<<"EOF"`), disabling bash expansion."""
+    quote = None
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            continue
+        if line.startswith("<<<", i):
+            i += 3
+            continue
+        if line.startswith("<<", i):
+            m = _HEREDOC_START_RE.match(line, i)
+            if m:
+                return bool(m.group(2) or m.group(3))
+        i += 1
+    return False
+
+
+def _extract_heredoc_substitutions(body):
+    """Extract `$(...)` and backtick substitutions from an unquoted heredoc body.
+
+    Inside an unquoted heredoc (`<<EOF`), single and double quotes are literal text and do not
+    suppress command substitution; only backslash escapes (`\\$`, `` \\` ``) suppress them.
+    """
+    found = []
+    i, n = 0, len(body)
+    while i < n:
+        c = body[i]
+        if c == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if body.startswith("$(", i):
+            e = _scan_subst_end(body, i)
+            if e != -1:
+                inner = body[i + 2 : e - 1]
+                if inner.strip():
+                    found.append(inner)
+                i = e
+                continue
+        if c == "`":
+            e = _scan_backtick_end(body, i)
+            if e != -1:
+                inner = body[i + 1 : e - 1]
+                if inner.strip():
+                    found.append(inner)
+                i = e
+                continue
+        i += 1
+    return found
+
+
 def extract_heredocs(command):
     """Strip heredoc bodies from `command` so prose inside `<<EOF` is never split as commands.
 
@@ -1126,9 +1193,14 @@ def extract_wrapped_commands(command, depth=0):
         return commands, interp_snippets, flags
 
     stripped_cmd, heredoc_entries = extract_heredocs(command)
-    # $(...) and backtick command substitutions run as commands of their own (B4).
+    # $(...) and backtick command substitutions run as commands of their own (B4),
+    # including inside unquoted heredoc bodies (`<<EOF`).
     if SUBST_AWARE:
-        for inner in extract_substitutions(stripped_cmd):
+        subst_inners = list(extract_substitutions(stripped_cmd))
+        for hdr, body in heredoc_entries:
+            if not _heredoc_delim_quoted(hdr):
+                subst_inners.extend(_extract_heredoc_substitutions(body))
+        for inner in subst_inners:
             sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(inner, depth + 1)
             commands.extend(sub_cmds)
             interp_snippets.extend(sub_interp)

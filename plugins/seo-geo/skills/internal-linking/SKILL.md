@@ -13,7 +13,7 @@ Route reader attention and crawl equity from well-linked informational guides in
 ## Inputs to Confirm
 
 1. **Repo content & route folders:** e.g. `src/pages/`, `src/content/`, `src/components/`, `app/`, `pages/`, `content/`.
-2. **Priority target routes:** confirm which routes must never sit orphaned (e.g. `/pricing`, `/tools/*`, `/use-cases/*`, `/donate`, `/calendar`, `/learn-with-us`, `/get-involved`, `/water`, `/contact`).
+2. **Priority target routes:** confirm which routes must never sit orphaned (e.g. `/pricing`, `/features`, `/tools/*`, `/use-cases/*`, `/docs/*`, `/contact`).
 3. **Production origin (`SITE`):** used to normalize absolute internal links.
 
 ## Step 1: Build Before/After Link Graphs

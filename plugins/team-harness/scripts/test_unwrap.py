@@ -473,6 +473,25 @@ class GitHubWriteTests(unittest.TestCase):
             self.assertEqual(dec, "ask")
             self.assertIsNone(guard.shell_decision(f'cd "{normal_repo}" && gh pr merge 9', str(owner_repo))[0])
 
+    def test_unquoted_heredoc_command_substitutions_held(self):
+        """Regression guard: bash expands $(...) and backticks inside unquoted <<EOF heredocs."""
+        for cmd in (
+            "cat <<EOF\n$(git push origin main)\nEOF",
+            "cat <<EOF\nIt's a note: $(git push origin main)\nEOF",
+            "cat <<EOF\n`git push origin main`\nEOF",
+            "cat <<-EOF\n\t$(rm -rf ~/.ssh)\nEOF",
+        ):
+            verdict = run_shell(cmd)[0]
+            self.assertIn(verdict, ("ask", "deny"), cmd)
+
+        # Quoted delimiters suppress bash expansion, so prose mentioning commands stays allowed
+        for safe in (
+            "cat <<'EOF'\n$(git push origin main)\nEOF",
+            'cat <<"EOF"\n`git push origin main`\nEOF',
+            "cat <<EOF\n\\$(git push origin main)\nEOF",
+        ):
+            self.assertIsNone(run_shell(safe)[0], safe)
+
 
 if __name__ == "__main__":
     unittest.main()
