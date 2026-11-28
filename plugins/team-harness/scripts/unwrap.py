@@ -4,7 +4,7 @@
 Pure Python 3.9+ stdlib module imported by `guard_actions.py`. Contains ZERO client-specific
 paths, org names, or drive letters — all machine/project protections load dynamically from:
   1. `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` (per-machine volume labels, paths, checkouts)
-  2. `<repo>/.claude/harness.md` (`Shared checkout: never switch branch` opt-in)
+  2. `<repo>/.claude/harness.md` (`Shared checkout: never switch branch` opt-in, default branch)
   3. `<repo>/.claude/guard-paths.json` (repo-owned protected paths + optional overrideToken)
 """
 import base64
@@ -36,6 +36,21 @@ def absolute(path):
     return os.path.isabs(path) or bool(re.match(r"^[A-Za-z]:[/\\]", path))
 
 
+def _expand_home_vars(path_str):
+    """Expand ~, $HOME, ${HOME}, $env:USERPROFILE, %USERPROFILE%, %HOMEPATH% in path targets."""
+    if not path_str:
+        return path_str
+    home_dir = os.path.expanduser("~")
+    if path_str == "~" or path_str.startswith("~/") or path_str.startswith("~\\"):
+        return os.path.expanduser(path_str)
+    return re.sub(
+        r"^(?:\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\]|$)",
+        lambda _: home_dir,
+        path_str,
+        flags=re.I,
+    )
+
+
 def norm_path(path, cwd=""):
     """Normalize a path to forward-slash form (lowercased on Windows) for prefix checks."""
     if not path:
@@ -43,19 +58,15 @@ def norm_path(path, cwd=""):
     p = path.strip().strip('"').strip("'")
     if not p:
         return ""
-    # Expand ~ and common env vars if present
-    if p == "~" or p.startswith("~/") or p.startswith("~\\"):
-        p = os.path.expanduser(p)
+    p = _expand_home_vars(p)
     p = to_windows(p)
     if not absolute(p) and cwd and not p.startswith(("$", "%")):
         p = os.path.join(to_windows(cwd), p)
     p = p.replace("\\", "/")
-    # Collapse /./ and // (preserve leading // for UNC)
     unc = p.startswith("//")
     p = re.sub(r"/+", "/", p)
     if unc:
         p = "/" + p
-    # Resolve .. segments safely using posix-style normalization on the path part
     if re.match(r"^[A-Za-z]:/", p):
         drive, rest = p[:2], p[2:]
         rest = os.path.normpath(rest).replace("\\", "/")
@@ -104,7 +115,7 @@ def get_volume_labels():
         get_drive_type = kernel32.GetDriveTypeW
         for letter in string.ascii_uppercase:
             root = f"{letter}:\\"
-            if get_drive_type(root) <= 1:  # 0=UNKNOWN, 1=NO_ROOT_DIR
+            if get_drive_type(root) <= 1:
                 continue
             buf = ctypes.create_unicode_buffer(261)
             ok = get_vol(root, buf, 261, None, None, None, None, 0)
@@ -133,9 +144,22 @@ class GuardConfig:
     repo_protected_paths: list = field(default_factory=list)
     repo_override_token: str = ""
     shared_checkouts: list = field(default_factory=list)
+    protected_branches: set = field(default_factory=set)
     repo_root: str = ""
     repo_is_shared_checkout: bool = False
+    repo_owner_only_merge: bool = False
     is_worktree_fn: object = None  # optional test override: fn(repo_root) -> bool
+
+
+def has_owner_only_merge_policy(text):
+    """True when .claude/harness.md states no changes may merge without the owner/admin."""
+    if not text:
+        return False
+    return bool(
+        re.search(r"May merge without the (?:owner|admin)[^:\n]*:[*_` \t]*(?:nothing|none)\b", text, re.I)
+        or re.search(r"Always waits for the (?:owner|admin)[*_` \t]*:[*_` \t]*every\s+change\b", text, re.I)
+        or re.search(r"Owner[\s-]only\s+merge[*_` \t]*:[*_` \t]*(?:true|yes)\b", text, re.I)
+    )
 
 
 def find_repo_root(cwd):
@@ -198,6 +222,10 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
             for p in data.get("sharedCheckouts") or []:
                 if p:
                     cfg.shared_checkouts.append(norm_path(str(p)))
+            for b in data.get("protectedBranches") or []:
+                b_str = str(b).strip()
+                if b_str and "<" not in b_str:
+                    cfg.protected_branches.add(b_str)
     except Exception:
         pass
 
@@ -212,6 +240,13 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                     text = f.read()
                 if re.search(r"shared\s+checkout\s*:\s*never\s+switch\s+branch", text, re.I):
                     cfg.repo_is_shared_checkout = True
+                if has_owner_only_merge_policy(text):
+                    cfg.repo_owner_only_merge = True
+                m_branch = re.search(r"\*\*Default branch:\*\*\s*`([^`]+)`", text, re.I)
+                if m_branch:
+                    br = m_branch.group(1).strip()
+                    if br and not any(ch in br for ch in "<> "):
+                        cfg.protected_branches.add(br)
         except Exception:
             pass
 
@@ -223,6 +258,10 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                 for p in gp.get("protectedPaths") or []:
                     if p:
                         cfg.repo_protected_paths.append(norm_path(str(p), cwd=repo_root))
+                for b in gp.get("protectedBranches") or []:
+                    b_str = str(b).strip()
+                    if b_str and "<" not in b_str:
+                        cfg.protected_branches.add(b_str)
                 tok = str(gp.get("overrideToken") or "").strip()
                 if tok:
                     cfg.repo_override_token = tok
@@ -232,7 +271,80 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
     return cfg
 
 
-# ------------------------------------------------------------------ tokenization & splitting
+# ------------------------------------------------------------------ heredoc, tokenization & splitting
+
+
+_HEREDOC_START_RE = re.compile(r"<<(-?)[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_-]*))")
+
+
+def _find_unquoted_heredoc(line):
+    """Return (delim, strip_tabs) if `line` opens a `<<EOF` heredoc outside quotes, else None."""
+    quote = None
+    i, n = 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c in ("'", '"'):
+            quote = c
+            i += 1
+            continue
+        if line.startswith("<<<", i):
+            i += 3
+            continue
+        if line.startswith("<<", i):
+            m = _HEREDOC_START_RE.match(line, i)
+            if m:
+                strip_tabs = bool(m.group(1))
+                delim = m.group(2) or m.group(3) or m.group(4)
+                return delim, strip_tabs
+        i += 1
+    return None
+
+
+def extract_heredocs(command):
+    """Strip heredoc bodies from `command` so prose inside `<<EOF` is never split as commands.
+
+    Returns (stripped_command, heredoc_entries) where each entry is (header_line, body_text).
+    """
+    lines = command.splitlines()
+    if len(lines) <= 1 or "<<" not in command:
+        return command, []
+
+    kept_lines = []
+    entries = []
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        kept_lines.append(line)
+        hd = _find_unquoted_heredoc(line)
+        if hd:
+            delim, strip_tabs = hd
+            body = []
+            j = i + 1
+            while j < n:
+                cand = lines[j].lstrip("\t") if strip_tabs else lines[j]
+                if cand.rstrip("\r") == delim:
+                    j += 1
+                    break
+                body.append(lines[j])
+                j += 1
+            entries.append((line, "\n".join(body)))
+            i = j
+            continue
+        i += 1
+    return "\n".join(kept_lines), entries
 
 # When True, `$(...)` and unquoted backtick spans are kept whole by the splitter and the tokenizer,
 # and their contents are inspected as commands of their own. shell_decision() also runs one pass with
@@ -346,6 +458,9 @@ def extract_substitutions(command):
             if c == "\\" and i + 1 < n:
                 i += 2
                 continue
+            if c == "`" and i + 1 < n and command[i + 1] == '"':
+                i += 2
+                continue
             if command.startswith("$(", i):
                 e = _scan_subst_end(command, i)
                 if e != -1:
@@ -389,33 +504,34 @@ def extract_substitutions(command):
 
 
 def split_segments(command):
-    """Split a command on &&, ||, ;, |, and newlines while respecting quotes.
+    """Split a command on &&, ||, ;, |, and newlines while respecting quotes and heredocs.
 
     Returns a list of (segment_text, next_operator) tuples.
     """
+    cleaned, _ = extract_heredocs(command)
     result = []
     buf = []
     quote = None
-    i, n = 0, len(command)
+    i, n = 0, len(cleaned)
     while i < n:
-        c = command[i]
+        c = cleaned[i]
         if quote:
             buf.append(c)
             if quote == "'" and c == "'":
                 quote = None
             elif quote == '"':
-                if c == "\\" and i + 1 < n and command[i + 1] in ('"', "\\"):
-                    buf.append(command[i + 1])
+                if c == "\\" and i + 1 < n and cleaned[i + 1] in ('"', "\\"):
+                    buf.append(cleaned[i + 1])
                     i += 2
                     continue
-                if c == "`" and i + 1 < n and command[i + 1] == '"':
-                    buf.append(command[i + 1])
+                if c == "`" and i + 1 < n and cleaned[i + 1] == '"':
+                    buf.append(cleaned[i + 1])
                     i += 2
                     continue
-                if SUBST_AWARE and c == "$" and command.startswith("$(", i):
-                    e = _scan_subst_end(command, i)
+                if SUBST_AWARE and c == "$" and cleaned.startswith("$(", i):
+                    e = _scan_subst_end(cleaned, i)
                     if e != -1:
-                        buf.extend(command[i + 1 : e])
+                        buf.extend(cleaned[i + 1 : e])
                         i = e
                         continue
                 if c == '"':
@@ -429,21 +545,21 @@ def split_segments(command):
             i += 1
             continue
 
-        if SUBST_AWARE and command.startswith("$(", i):
-            e = _scan_subst_end(command, i)
+        if SUBST_AWARE and cleaned.startswith("$(", i):
+            e = _scan_subst_end(cleaned, i)
             if e != -1:
-                buf.extend(command[i:e])
+                buf.extend(cleaned[i:e])
                 i = e
                 continue
         if SUBST_AWARE and c == "`":
-            e = _scan_backtick_end(command, i)
+            e = _scan_backtick_end(cleaned, i)
             if e != -1:
-                buf.extend(command[i:e])
+                buf.extend(cleaned[i:e])
                 i = e
                 continue
 
         # Check two-char operators first
-        two = command[i : i + 2]
+        two = cleaned[i : i + 2]
         if two in ("&&", "||"):
             seg = "".join(buf).strip()
             if seg:
@@ -486,7 +602,6 @@ def tokenize_cmd(segment):
             continue
         if quote == '"':
             if c == "\\" and i + 1 < n and segment[i + 1] == '"':
-                # Distinguish bash escaped quote from Windows trailing backslash `"C:\dir\"`
                 nxt = segment[i + 2] if i + 2 < n else " "
                 so_far = "".join(cur)
                 if nxt in " \t;&|" and re.match(r"^[A-Za-z]:\\", so_far):
@@ -548,6 +663,33 @@ def tokenize_cmd(segment):
             tokens.append("<<<")
             i += 3
             continue
+        if not in_tok and (segment.startswith("2>&1", i) or segment.startswith("1>&2", i)):
+            tokens.append(segment[i : i + 4])
+            i += 4
+            continue
+        if segment.startswith(">>", i):
+            if in_tok:
+                tokens.append("".join(cur))
+                cur = []
+                in_tok = False
+            tokens.append(">>")
+            i += 2
+            continue
+        if c == ">" and (i + 1 >= n or segment[i + 1] != "="):
+            if in_tok:
+                if "".join(cur) in ("1", "2", "&"):
+                    cur.append(">")
+                    tokens.append("".join(cur))
+                    cur = []
+                    in_tok = False
+                    i += 1
+                    continue
+                tokens.append("".join(cur))
+                cur = []
+                in_tok = False
+            tokens.append(">")
+            i += 1
+            continue
 
         cur.append(c)
         in_tok = True
@@ -556,6 +698,77 @@ def tokenize_cmd(segment):
     if in_tok:
         tokens.append("".join(cur))
     return tokens
+
+
+_REDIR_OPS = {">", ">>", "&>", "1>", "2>", "<"}
+_DUP_OPS = {"2>&1", "1>&2", ">&2", ">&1"}
+
+
+def strip_redirections(tokens):
+    """Drop shell redirection operators (`>`, `>>`, `2>`, etc.) and their target tokens."""
+    out = []
+    i, n = 0, len(tokens)
+    while i < n:
+        t = tokens[i]
+        if t in _DUP_OPS:
+            i += 1
+            continue
+        if t in _REDIR_OPS:
+            i += 2
+            continue
+        out.append(t)
+        i += 1
+    return out
+
+
+_PS_ASSIGN_RE = re.compile(r"^\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$")
+_POSIX_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.+)$")
+
+
+def _unquote_literal(val):
+    v = val.strip()
+    if len(v) >= 2 and ((v[0] == "'" and v[-1] == "'") or (v[0] == '"' and v[-1] == '"')):
+        return v[1:-1]
+    return v
+
+
+def _expand_vars_in_text(text, ps_vars, posix_vars):
+    if not ps_vars and not posix_vars:
+        return text
+
+    def repl(m):
+        name = m.group(1) or m.group(2)
+        if name.lower() in ps_vars:
+            return ps_vars[name.lower()]
+        if name in posix_vars:
+            return posix_vars[name]
+        return m.group(0)
+
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", repl, text)
+
+
+def iter_expanded_segments(command):
+    """Yield (expanded_segment, next_op) while tracking simple inline shell/PS variable assignments."""
+    ps_vars = {}
+    posix_vars = {}
+    for seg, next_op in split_segments(command):
+        s = seg.strip()
+        m_ps = _PS_ASSIGN_RE.match(s)
+        if m_ps and next_op in ("", ";", "\n", "&&"):
+            ps_vars[m_ps.group(1).lower()] = _unquote_literal(m_ps.group(2))
+            continue
+        m_px = _POSIX_ASSIGN_RE.match(s)
+        if m_px and " " not in s.split("=", 1)[0] and next_op in ("", ";", "\n", "&&"):
+            rhs = m_px.group(2).strip()
+            # Ensure standalone assignment (`VAR=val`, not `VAR=val cmd`)
+            if rhs.startswith(("'", '"')) and rhs.endswith(rhs[0]) and rhs.count(rhs[0]) == 2:
+                posix_vars[m_px.group(1)] = rhs[1:-1]
+                continue
+            if " " not in rhs:
+                posix_vars[m_px.group(1)] = rhs
+                continue
+        expanded = _expand_vars_in_text(seg, ps_vars, posix_vars)
+        yield expanded, next_op
 
 
 # Shell keywords that start a compound command; the command after them runs as usual.
@@ -570,64 +783,64 @@ _RUNNER_VALUE_FLAGS = {
 }
 
 
-def strip_command_prefixes(tokens):
-    """Strip leading VAR=val assignments, env, command, nohup, time, & (PS call op), compound-command
-    keywords (then, do, else, {, (, !) and runners (exec, timeout, nice, xargs) with their options."""
+def strip_command_prefixes(tokens, keep_xargs=False):
+    """Strip leading compound keywords, VAR=val prefixes, wrapper prefixes, runners, and grouping tokens."""
+    toks = list(tokens)
     i = 0
-    opened = 0
-    tokens = list(tokens)
-    while i < len(tokens):
-        t = tokens[i]
+    while i < len(toks):
+        t = toks[i]
         low = basename_lower(t)
         if t in ("&", "."):
             i += 1
             continue
-        if t in COMPOUND_KEYWORDS:
-            opened += t == "("
+        if t.lower() in COMPOUND_KEYWORDS:
             i += 1
             continue
         if t.startswith("(") and len(t) > 1 and not t.startswith("(("):
-            tokens[i] = t[1:]
-            opened += 1
+            toks[i] = t[1:]
+            continue
+        if t.startswith("{") and len(t) > 1:
+            toks[i] = t[1:]
             continue
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", t):
             i += 1
             continue
-        if low in ("env", "command", "nohup", "time"):
+        if low in ("env", "command", "nohup", "time", "sudo"):
             i += 1
-            while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
-                if tokens[i] in ("-u", "-C", "--chdir") and i + 1 < len(tokens):
+            while i < len(toks) and (toks[i].startswith("-") or "=" in toks[i]):
+                if toks[i] in ("-u", "-C", "--chdir") and i + 1 < len(toks):
                     i += 2
                 else:
                     i += 1
             continue
-        if low in _RUNNER_VALUE_FLAGS:
+        if low in _RUNNER_VALUE_FLAGS and not (keep_xargs and low in ("xargs", "xargs.exe")):
             value_flags = _RUNNER_VALUE_FLAGS[low]
             i += 1
-            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "-":
-                flag = tokens[i].split("=", 1)[0]
-                if flag in value_flags and "=" not in tokens[i] and i + 1 < len(tokens):
+            while i < len(toks) and toks[i].startswith("-") and toks[i] != "-":
+                flag = toks[i].split("=", 1)[0]
+                if flag in value_flags and "=" not in toks[i] and i + 1 < len(toks):
                     i += 2
                 else:
                     i += 1
-            if low == "timeout" and i < len(tokens) and re.fullmatch(r"\d+(\.\d+)?[smhd]?", tokens[i]):
-                i += 1                                                     # the duration
+            if low == "timeout" and i < len(toks) and re.fullmatch(r"\d+(?:\.\d+)?[smhd]?", toks[i]):
+                i += 1  # the duration
             continue
         break
-    rest = tokens[i:]
-    # Drop the closers that match what was stripped: `(git push origin main)`, `( cmd )`, `{ cmd; }`.
-    while opened and rest:
+
+    rest = toks[i:]
+    # Drop trailing `;` and unmatched closing delimiters (`(git push origin main)`, `( cmd )`, `{ cmd; }`).
+    while rest:
         last = rest[-1]
-        if last == ")":
+        if last in (")", "}", ";"):
             rest = rest[:-1]
-            opened -= 1
-        elif last.endswith(")") and last.count(")") > last.count("("):
-            rest = rest[:-1] + [last[:-1]] if last[:-1] else rest[:-1]
-            opened -= 1
-        else:
-            break
-    if rest and rest[-1] == "}":
-        rest = rest[:-1]
+            continue
+        if last.endswith((")", "}")) and len(last) > 1 and "'" not in last and '"' not in last:
+            end_ch = last[-1]
+            open_ch = "(" if end_ch == ")" else "{"
+            if last.count(end_ch) > last.count(open_ch):
+                rest = rest[:-1] + [last[:-1]]
+                continue
+        break
     return rest
 
 
@@ -648,7 +861,6 @@ def ran_through_xargs(raw_tokens, head="git"):
 SHELL_BINS = {"sh", "bash", "zsh", "dash", "ash", "ksh", "sh.exe", "bash.exe", "zsh.exe"}
 PWSH_BINS = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
 CMD_BINS = {"cmd", "cmd.exe"}
-PY_BINS = {"python", "python3", "py", "python.exe", "python3.exe", "py.exe"}
 NODE_BINS = {"node", "node.exe", "bun", "bun.exe", "deno", "deno.exe"}
 SCRIPT_BINS = {"perl", "perl.exe", "ruby", "ruby.exe"}
 PIPE_SHELL_TARGETS = SHELL_BINS | PWSH_BINS | {"iex", "invoke-expression"}
@@ -667,6 +879,10 @@ PWSH_VAL_FLAGS = {
     "-outputformat", "-of", "-workingdirectory", "-wd", "-settingsfile",
     "-configurationname", "-custompipename",
 }
+
+
+def _is_python_bin(head):
+    return bool(re.fullmatch(r"(?:python(?:\d+(?:\.\d+)*)?|py)(?:\.exe)?", head))
 
 
 def decode_powershell_b64(encoded):
@@ -696,7 +912,6 @@ def _parse_powershell_wrapper(tokens):
         tok = tokens[i]
         low = tok.lower()
         if low in ("-file", "-f", "/file"):
-            # Everything after -File is a script path + script arguments, not inline code.
             break
         if low in PWSH_NO_VAL_FLAGS:
             i += 1
@@ -706,7 +921,6 @@ def _parse_powershell_wrapper(tokens):
             continue
         if low.startswith("-") or low.startswith("/"):
             flag = low[1:]
-            # PowerShell unambiguous prefix matching for -EncodedCommand (exclude -ep)
             if flag in ("e", "ec", "enc", "encoded", "encodedcommand") or (
                 len(flag) >= 2 and "encodedcommand".startswith(flag) and flag != "ep"
             ):
@@ -722,7 +936,6 @@ def _parse_powershell_wrapper(tokens):
                 else:
                     inner.append(decoded)
                 break
-            # PowerShell unambiguous prefix matching for -Command
             if flag in ("c", "cmd", "command") or (
                 len(flag) >= 2 and "command".startswith(flag)
             ):
@@ -732,8 +945,6 @@ def _parse_powershell_wrapper(tokens):
                 break
             i += 1
             continue
-        # First positional argument without -File:
-        # If it is a plain .ps1 script path, treat as script execution, not inline code.
         if tok.lower().endswith(".ps1") and not any(ch in tok for ch in ";|&\n"):
             break
         rest = tokens[i:]
@@ -745,19 +956,152 @@ def _parse_powershell_wrapper(tokens):
 def _extract_interpreter_strings(code):
     """Extract embedded shell command strings and subprocess arg lists from python/node/perl/ruby code."""
     extracted = []
-    # Match list-form subprocess/spawn args like ["git", "push", "origin", "main"]
     for m in re.finditer(r"\[([^\[\]]{3,300})\]", code):
         elems = re.findall(r"""(?:'([^']*)'|"([^"]*)")""", m.group(1))
         words = [a or b for a, b in elems]
         if words and len(words) >= 2:
             extracted.append(" ".join(words))
-    # Match string literals passed to system/exec/run/Popen/spawn
     if re.search(r"\b(subprocess|os\.system|os\.popen|child_process|execSync|spawnSync|execFileSync|system|exec)\b", code):
         for m in re.finditer(r"""(?:'([^']{4,400})'|"([^"]{4,400})")""", code):
             lit = m.group(1) or m.group(2)
             if lit and any(k in lit for k in ("git ", "gh ", "rm ", "del ", "Remove-Item", "Move-Item", "wrangler", "prod:", "npm ", "pnpm ")):
                 extracted.append(lit)
     return extracted
+
+
+_START_PROCESS_FLAGS = {
+    "-wait", "-nonewwindow", "-passthru", "-workingdirectory", "-verb", "-windowstyle",
+    "-credential", "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput",
+    "-usenevenvironment", "-loaduserprofile", "-whatif", "-confirm", "-filepath", "-path",
+}
+
+
+def _parse_start_process(tokens):
+    """Reconstruct `<exe> <args...>` from PowerShell `Start-Process` / `saps` / `start`."""
+    exe = ""
+    arg_tokens = []
+    i = 1
+    n = len(tokens)
+    val_flags = {"-workingdirectory", "-verb", "-windowstyle", "-credential", "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput"}
+    while i < n:
+        low = tokens[i].lower()
+        if low in ("-filepath", "-path") and i + 1 < n:
+            exe = tokens[i + 1]
+            i += 2
+            continue
+        if low in ("-argumentlist", "-args") and i + 1 < n:
+            i += 1
+            while i < n and tokens[i].lower() not in _START_PROCESS_FLAGS:
+                for part in tokens[i].split(","):
+                    cleaned = part.strip().strip("'").strip('"')
+                    if cleaned:
+                        arg_tokens.append(cleaned)
+                i += 1
+            continue
+        if low in val_flags and i + 1 < n:
+            i += 2
+            continue
+        if low in _START_PROCESS_FLAGS or tokens[i].startswith("-"):
+            i += 1
+            continue
+        if not exe:
+            exe = tokens[i]
+        else:
+            for part in tokens[i].split(","):
+                cleaned = part.strip().strip("'").strip('"')
+                if cleaned:
+                    arg_tokens.append(cleaned)
+        i += 1
+    if not exe:
+        return ""
+    parts = []
+    for a in arg_tokens:
+        if any(ch in a for ch in " \t\""):
+            parts.append('"' + a.replace('"', '\\"') + '"')
+        else:
+            parts.append(a)
+    return f"{exe} {' '.join(parts)}".strip()
+
+
+def _parse_xargs(tokens):
+    """Extract (inner_cmd_tokens, repl_str_or_None) from `xargs ...`."""
+    repl = None
+    i = 1
+    n = len(tokens)
+    val_flags = {"-n", "-l", "-p", "-s", "-d", "-e", "-a", "--max-args", "--max-procs", "--delimiter", "--arg-file"}
+    while i < n:
+        t = tokens[i]
+        low = t.lower()
+        if t == "--":
+            i += 1
+            break
+        if low == "-i" and i + 1 < n:
+            repl = tokens[i + 1]
+            i += 2
+            continue
+        if low.startswith("-i") and len(t) > 2:
+            repl = t[2:]
+            i += 1
+            continue
+        if low.startswith("--replace="):
+            repl = t.split("=", 1)[1] or "{}"
+            i += 1
+            continue
+        if low in val_flags and i + 1 < n:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        break
+    return tokens[i:], repl
+
+
+def _parse_wsl(tokens):
+    """Extract inner command string from `wsl [-d distro] [-u user] [--exec|-e] <cmd...>`."""
+    val_flags = {"-d", "--distribution", "-u", "--user", "--cd", "--shell-type"}
+    i = 1
+    n = len(tokens)
+    while i < n:
+        t = tokens[i]
+        low = t.lower()
+        if low in ("-e", "--exec", "--"):
+            i += 1
+            break
+        if low in val_flags and i + 1 < n:
+            i += 2
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        break
+    rest = tokens[i:]
+    return rest[0] if len(rest) == 1 else " ".join(rest)
+
+
+def _extract_invoke_command(seg):
+    """Extract `{ ... }` scriptblock body from `Invoke-Command` / `icm`."""
+    m = re.search(r"\{(.*)\}", seg, re.S)
+    return m.group(1).strip() if m else ""
+
+
+def _extract_find_paths(tokens):
+    """Extract search directory arguments before the first `-flag`, `(`, or `!` in `find`."""
+    paths = []
+    for tok in tokens[1:]:
+        if tok.startswith("-") or tok in ("(", ")", "!", "\\(", "\\)"):
+            break
+        paths.append(tok)
+    return paths or ["."]
+
+
+def _dispatch_interpreter(lang, code, commands, interp_snippets, flags, depth):
+    interp_snippets.append((lang, code))
+    for embedded in _extract_interpreter_strings(code):
+        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(embedded, depth + 1)
+        commands.extend(sub_cmds)
+        interp_snippets.extend(sub_interp)
+        flags.extend(sub_flags)
 
 
 def extract_wrapped_commands(command, depth=0):
@@ -781,15 +1125,21 @@ def extract_wrapped_commands(command, depth=0):
         )
         return commands, interp_snippets, flags
 
+    stripped_cmd, heredoc_entries = extract_heredocs(command)
     # $(...) and backtick command substitutions run as commands of their own (B4).
     if SUBST_AWARE:
-        for inner in extract_substitutions(command):
+        for inner in extract_substitutions(stripped_cmd):
             sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(inner, depth + 1)
             commands.extend(sub_cmds)
             interp_snippets.extend(sub_interp)
             flags.extend(sub_flags)
 
-    segs = split_segments(command)
+    # Map header lines to heredoc bodies so interpreters reading stdin heredocs get inspected
+    hd_by_line = {}
+    for hdr, body in heredoc_entries:
+        hd_by_line.setdefault(hdr.strip(), []).append(body)
+
+    segs = list(iter_expanded_segments(stripped_cmd))
     for idx, (seg, next_op) in enumerate(segs):
         raw_tokens = tokenize_cmd(seg)
         tokens = strip_command_prefixes(raw_tokens)
@@ -806,9 +1156,40 @@ def extract_wrapped_commands(command, depth=0):
                 )
             )
 
-        # Pipe-to-shell detection
+        # Heredoc body dispatch when this segment opened `<<EOF`
+        matching_bodies = []
+        for hdr_line, bodies in list(hd_by_line.items()):
+            if seg.strip() in hdr_line or hdr_line in seg.strip():
+                if _find_unquoted_heredoc(seg):
+                    matching_bodies.extend(bodies)
+                    hd_by_line.pop(hdr_line, None)
+                    break
+
+        if matching_bodies:
+            for body in matching_bodies:
+                if _is_python_bin(head):
+                    _dispatch_interpreter("python", body, commands, interp_snippets, flags, depth)
+                elif head in NODE_BINS:
+                    _dispatch_interpreter("node", body, commands, interp_snippets, flags, depth)
+                elif head in SCRIPT_BINS:
+                    _dispatch_interpreter(head, body, commands, interp_snippets, flags, depth)
+                elif head in SHELL_BINS:
+                    sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(body, depth + 1)
+                    commands.extend(sub_cmds)
+                    interp_snippets.extend(sub_interp)
+                    flags.extend(sub_flags)
+                elif next_op == "|" and idx + 1 < len(segs):
+                    nxt_toks = strip_command_prefixes(tokenize_cmd(segs[idx + 1][0]))
+                    nxt_head = basename_lower(nxt_toks[0]) if nxt_toks else ""
+                    if nxt_head in PIPE_SHELL_TARGETS:
+                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(body, depth + 1)
+                        commands.extend(sub_cmds)
+                        interp_snippets.extend(sub_interp)
+                        flags.extend(sub_flags)
+
+        # Pipe-to-shell or pipe-to-xargs detection
         if next_op == "|" and idx + 1 < len(segs):
-            next_tokens = strip_command_prefixes(tokenize_cmd(segs[idx + 1][0]))
+            next_tokens = strip_command_prefixes(tokenize_cmd(segs[idx + 1][0]), keep_xargs=True)
             next_head = basename_lower(next_tokens[0]) if next_tokens else ""
             if next_head in PIPE_SHELL_TARGETS:
                 if re.search(r"FromBase64String", seg, re.I):
@@ -830,6 +1211,28 @@ def extract_wrapped_commands(command, depth=0):
                     if payload_tokens:
                         payload = " ".join(payload_tokens)
                         sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(payload, depth + 1)
+                        commands.extend(sub_cmds)
+                        interp_snippets.extend(sub_interp)
+                        flags.extend(sub_flags)
+            elif next_head in ("xargs", "xargs.exe"):
+                x_cmd, repl = _parse_xargs(next_tokens)
+                if x_cmd:
+                    if head in ("echo", "printf", "write-output") and len(tokens) > 1:
+                        piped_args = [t for t in tokens[1:] if not t.startswith("-")]
+                        if repl:
+                            rebuilt = " ".join(
+                                (" ".join(piped_args) if tok == repl else tok) for tok in x_cmd
+                            )
+                        else:
+                            rebuilt = " ".join(x_cmd + piped_args)
+                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(rebuilt, depth + 1)
+                        commands.extend(sub_cmds)
+                        interp_snippets.extend(sub_interp)
+                        flags.extend(sub_flags)
+                    elif head in ("find", "find.exe") and basename_lower(x_cmd[0]) in DELETE_HEADS:
+                        find_paths = _extract_find_paths(tokens)
+                        rebuilt = " ".join([x_cmd[0]] + find_paths)
+                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(rebuilt, depth + 1)
                         commands.extend(sub_cmds)
                         interp_snippets.extend(sub_interp)
                         flags.extend(sub_flags)
@@ -886,19 +1289,51 @@ def extract_wrapped_commands(command, depth=0):
                 interp_snippets.extend(sub_interp)
                 flags.extend(sub_flags)
 
-        # python / py -c
-        elif head in PY_BINS:
+        # eval / Invoke-Expression / iex
+        elif head in ("eval", "iex", "invoke-expression"):
+            rest = [t for t in tokens[1:] if t != "--"]
+            if rest:
+                payload = rest[0] if len(rest) == 1 else " ".join(rest)
+                sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(payload, depth + 1)
+                commands.extend(sub_cmds)
+                interp_snippets.extend(sub_interp)
+                flags.extend(sub_flags)
+
+        # wsl
+        elif head in ("wsl", "wsl.exe"):
+            payload = _parse_wsl(tokens)
+            if payload:
+                sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(payload, depth + 1)
+                commands.extend(sub_cmds)
+                interp_snippets.extend(sub_interp)
+                flags.extend(sub_flags)
+
+        # Invoke-Command / icm -ScriptBlock { ... }
+        elif head in ("invoke-command", "icm"):
+            payload = _extract_invoke_command(seg)
+            if payload:
+                sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(payload, depth + 1)
+                commands.extend(sub_cmds)
+                interp_snippets.extend(sub_interp)
+                flags.extend(sub_flags)
+
+        # Start-Process / saps / start
+        elif head in ("start-process", "saps", "start"):
+            payload = _parse_start_process(tokens)
+            if payload:
+                sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(payload, depth + 1)
+                commands.extend(sub_cmds)
+                interp_snippets.extend(sub_interp)
+                flags.extend(sub_flags)
+
+        # python / py -c / -Ic
+        elif _is_python_bin(head):
             i = 1
             while i < len(tokens):
                 t = tokens[i]
-                if t == "-c" and i + 1 < len(tokens):
-                    code = tokens[i + 1]
-                    interp_snippets.append(("python", code))
-                    for embedded in _extract_interpreter_strings(code):
-                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(embedded, depth + 1)
-                        commands.extend(sub_cmds)
-                        interp_snippets.extend(sub_interp)
-                        flags.extend(sub_flags)
+                if t == "-c" or (re.fullmatch(r"-[A-Za-z]+", t) and t.endswith("c")):
+                    if i + 1 < len(tokens):
+                        _dispatch_interpreter("python", tokens[i + 1], commands, interp_snippets, flags, depth)
                     break
                 if t in ("-W", "-X"):
                     i += 2
@@ -914,13 +1349,7 @@ def extract_wrapped_commands(command, depth=0):
             while i < len(tokens):
                 t = tokens[i]
                 if t in ("-e", "--eval", "-p", "--print") and i + 1 < len(tokens):
-                    code = tokens[i + 1]
-                    interp_snippets.append(("node", code))
-                    for embedded in _extract_interpreter_strings(code):
-                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(embedded, depth + 1)
-                        commands.extend(sub_cmds)
-                        interp_snippets.extend(sub_interp)
-                        flags.extend(sub_flags)
+                    _dispatch_interpreter("node", tokens[i + 1], commands, interp_snippets, flags, depth)
                     break
                 if t.startswith("-"):
                     i += 1
@@ -933,13 +1362,7 @@ def extract_wrapped_commands(command, depth=0):
             while i < len(tokens):
                 t = tokens[i]
                 if t in ("-e", "-E") and i + 1 < len(tokens):
-                    code = tokens[i + 1]
-                    interp_snippets.append((head, code))
-                    for embedded in _extract_interpreter_strings(code):
-                        sub_cmds, sub_interp, sub_flags = extract_wrapped_commands(embedded, depth + 1)
-                        commands.extend(sub_cmds)
-                        interp_snippets.extend(sub_interp)
-                        flags.extend(sub_flags)
+                    _dispatch_interpreter(head, tokens[i + 1], commands, interp_snippets, flags, depth)
                     break
                 if t.startswith("-"):
                     i += 1
@@ -954,7 +1377,7 @@ def extract_wrapped_commands(command, depth=0):
 
 def check_gh_auth_switch(command):
     """Return ('ask', reason) when command runs `gh auth switch`."""
-    for seg, _ in split_segments(command):
+    for seg, _ in iter_expanded_segments(command):
         tokens = strip_command_prefixes(tokenize_cmd(seg))
         if len(tokens) >= 3 and basename_lower(tokens[0]) in ("gh", "gh.exe"):
             if tokens[1] == "auth" and tokens[2] == "switch":
@@ -989,7 +1412,6 @@ def _is_safe_temp_or_build(raw_target, cwd):
         return True
     if any(m in low for m in SAFE_TEMP_MARKERS):
         return True
-    # Relative build directory (e.g. `rm -rf dist`, `rm -rf site/dist`, `rm -rf node_modules/.cache`)
     if not absolute(raw_target) and not low.startswith(("~", "/", "$", "%")):
         trimmed = low.lstrip("./").rstrip("/")
         if trimmed in SAFE_BUILD_DIRS:
@@ -1006,17 +1428,16 @@ def _matches_always_protected(raw_target, target_norm):
         return "filesystem or home root"
     if re.fullmatch(r"[A-Za-z]:/?\*?", raw_clean):
         return f"drive root ({raw_clean})"
-    if re.match(r"^/(c|d|e|f|g|h)/?$", raw_clean, re.I):
+    if re.fullmatch(r"/[a-z](?:/\*?)?", raw_clean, re.I):
         return f"drive root ({raw_clean})"
 
     home_norm = norm_path(os.path.expanduser("~"))
     if target_norm == home_norm:
         return "home directory"
     ssh_norm = norm_path(os.path.join(os.path.expanduser("~"), ".ssh"))
-    if is_under(target_norm, ssh_norm):
+    if is_under(target_norm, ssh_norm) or re.match(r"^" + re.escape(ssh_norm) + r"[*]", target_norm):
         return "~/.ssh"
-    # ~/.claude and ~/.claude-*
-    if re.match(r"^" + re.escape(home_norm) + r"/\.claude(-[a-z0-9_]+)?(/|$)", target_norm):
+    if re.match(r"^" + re.escape(home_norm) + r"/\.claude([*a-z0-9_-]*)(/|$)", target_norm):
         return "~/.claude* config directory"
     if re.match(r"^[a-z]:/(windows|program files|program files \(x86\))(/|$)", target_norm):
         return "Windows system directory"
@@ -1031,7 +1452,6 @@ def _match_protected_target(raw_target, cwd, config):
     if not raw_target or raw_target.startswith("-"):
         return "", "", None
     target_norm = norm_path(raw_target, cwd=cwd)
-    # Also recognize Git Bash /x/... drive paths when matching configured Windows drives on POSIX hosts
     git_bash_drive = re.match(r"^/([A-Za-z])(/.*)?$", raw_target.strip().strip('"').strip("'"))
     alt_win_norm = (
         norm_path(f"{git_bash_drive.group(1).upper()}:{git_bash_drive.group(2) or '/'}")
@@ -1061,15 +1481,20 @@ def _has_override_token(raw_command, config):
 
 
 def _extract_delete_targets(head, tokens):
-    """Extract target path arguments from delete commands."""
+    """Extract target path arguments from delete commands (handles -Path:X / -LiteralPath:X)."""
     targets = []
     skip_next = False
-    for tok in tokens[1:]:
+    for tok in strip_redirections(tokens)[1:]:
         if skip_next:
             skip_next = False
             continue
         low = tok.lower()
         if low in ("-path", "-literalpath"):
+            continue
+        if low.startswith(("-path:", "-literalpath:")):
+            val = tok.split(":", 1)[1].strip()
+            if val:
+                targets.append(val)
             continue
         if low in ("-include", "-exclude", "-filter"):
             skip_next = True
@@ -1080,22 +1505,61 @@ def _extract_delete_targets(head, tokens):
     return targets
 
 
+def _extract_gci_targets(tokens):
+    """Extract target path arguments from Get-ChildItem / gci / dir / ls."""
+    targets = []
+    skip_next = False
+    val_flags = {"-filter", "-include", "-exclude", "-depth", "-attributes"}
+    for tok in strip_redirections(tokens)[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        low = tok.lower()
+        if low in ("-path", "-literalpath"):
+            continue
+        if low.startswith(("-path:", "-literalpath:")):
+            val = tok.split(":", 1)[1].strip()
+            if val:
+                targets.append(val)
+            continue
+        if low in val_flags:
+            skip_next = True
+            continue
+        if tok.startswith("-"):
+            continue
+        targets.append(tok)
+    return targets
+
+
 def _extract_move_src_dst(head, tokens):
     """Extract (sources, destination) for mv / Move-Item / Rename-Item."""
     sources = []
     dest = ""
+    cleaned = strip_redirections(tokens)
     i = 1
     positional = []
-    while i < len(tokens):
-        t = tokens[i]
+    while i < len(cleaned):
+        t = cleaned[i]
         low = t.lower()
-        if low in ("-path", "-literalpath") and i + 1 < len(tokens):
-            sources.append(tokens[i + 1])
+        if low in ("-path", "-literalpath") and i + 1 < len(cleaned):
+            sources.append(cleaned[i + 1])
             i += 2
             continue
-        if low in ("-destination", "-newname") and i + 1 < len(tokens):
-            dest = tokens[i + 1]
+        if low.startswith(("-path:", "-literalpath:")):
+            val = t.split(":", 1)[1].strip()
+            if val:
+                sources.append(val)
+            i += 1
+            continue
+        if low in ("-destination", "-newname") and i + 1 < len(cleaned):
+            dest = cleaned[i + 1]
             i += 2
+            continue
+        if low.startswith(("-destination:", "-newname:")):
+            val = t.split(":", 1)[1].strip()
+            if val:
+                dest = val
+            i += 1
             continue
         if t.startswith("-") or (head in ("move", "ren") and t.startswith("/")):
             i += 1
@@ -1112,14 +1576,63 @@ def _extract_move_src_dst(head, tokens):
     return sources, dest
 
 
+def _check_delete_targets(targets, head, folder, config, raw_for_override):
+    for tgt in targets:
+        kind, label, _ = _match_protected_target(tgt, folder, config)
+        if not kind:
+            continue
+        if kind != "system" and _is_safe_temp_or_build(tgt, folder):
+            continue
+        if kind == "repo_path" and _has_override_token(raw_for_override, config):
+            continue
+        return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
+    return None, ""
+
+
+def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
+    for src in sources:
+        kind, label, _ = _match_protected_target(src, folder, config)
+        if kind:
+            if kind == "repo_path" and _has_override_token(raw_for_override, config):
+                continue
+            return "deny", f"Blocked: `{head}` moves/renames from {label}."
+    if dest:
+        kind, label, vol = _match_protected_target(dest, folder, config)
+        if kind == "volume" and vol is not None:
+            dest_norm = norm_path(dest, cwd=folder)
+            m_dest = re.match(r"^/([A-Za-z])(/.*)?$", dest.strip().strip('"').strip("'"))
+            alt_dest = norm_path(f"{m_dest.group(1).upper()}:{m_dest.group(2) or '/'}") if m_dest else ""
+            if any(
+                is_under(dest_norm, allowed) or (alt_dest and is_under(alt_dest, allowed))
+                for allowed in vol.allow_move_into
+            ):
+                return None, ""
+            return (
+                "deny",
+                f"Blocked: `{head}` destination targets {label} outside configured allowMoveInto folders.",
+            )
+        elif kind:
+            if kind == "repo_path" and _has_override_token(raw_for_override, config):
+                return None, ""
+            return "deny", f"Blocked: `{head}` destination targets {label}."
+    return None, ""
+
+
+def _is_remote_rclone_spec(target):
+    """True for `remote:bucket` (multi-char name before `:`), False for Windows `C:/...`."""
+    return bool(re.match(r"^[A-Za-z0-9_.-]{2,}:", target))
+
+
 def check_destructive_and_protected(command, cwd, config, raw_original_command=None):
     """Return ('deny', reason) if command performs destructive ops on system/protected targets."""
     raw_for_override = raw_original_command if raw_original_command is not None else command
     folder = to_windows(cwd)
+    pipe_gci_targets = []
 
-    for seg, next_op in split_segments(command):
+    for seg, next_op in iter_expanded_segments(command):
         tokens = strip_command_prefixes(tokenize_cmd(seg))
         if not tokens:
+            pipe_gci_targets = []
             continue
         head = basename_lower(tokens[0])
 
@@ -1127,12 +1640,30 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         if head in ("cd", "pushd", "set-location", "sl") and len(tokens) > 1:
             tgt = to_windows(tokens[-1])
             folder = tgt if absolute(tgt) else os.path.join(folder, tgt)
+            pipe_gci_targets = []
             continue
 
         # Skip non-wrapper text/search segments unless piped to a shell
         if head in NON_WRAPPER_TEXT_HEADS and next_op != "|":
+            pipe_gci_targets = []
             continue
         if head in ("git", "git.exe") and len(tokens) > 1 and tokens[1] in NON_WRAPPER_GIT_SUBS:
+            pipe_gci_targets = []
+            continue
+
+        # Track PowerShell Get-ChildItem | ... | Remove-Item pipelines (X5)
+        if head in ("get-childitem", "gci", "dir", "ls") and next_op == "|":
+            pipe_gci_targets = _extract_gci_targets(tokens)
+            continue
+        if head in ("where-object", "where", "?", "sort-object", "sort", "select-object", "select") and next_op == "|":
+            continue
+        if head in ("foreach-object", "foreach", "%") and pipe_gci_targets:
+            if any(d in seg.lower() for d in ("remove-item", "delete(", "unlink", "rmdir", "ri ")):
+                verdict = _check_delete_targets(pipe_gci_targets, "Remove-Item", folder, config, raw_for_override)
+                if verdict[0]:
+                    return verdict
+            if next_op != "|":
+                pipe_gci_targets = []
             continue
 
         # .NET static File/Directory Delete or Move calls in PowerShell
@@ -1147,47 +1678,93 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                         continue
                     return "deny", f"Blocked: .NET file deletion/move targets {label}."
 
-        # Delete commands
+        # Delete commands (direct or via Get-ChildItem pipeline)
         if head in DELETE_HEADS:
             targets = _extract_delete_targets(head, tokens)
-            for tgt in targets:
-                kind, label, _ = _match_protected_target(tgt, folder, config)
-                if not kind:
-                    continue
-                if kind != "system" and _is_safe_temp_or_build(tgt, folder):
-                    continue
-                if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                    continue
-                return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
+            if pipe_gci_targets:
+                targets = targets + pipe_gci_targets
+            verdict = _check_delete_targets(targets, head, folder, config, raw_for_override)
+            if verdict[0]:
+                return verdict
 
         # Move / rename commands (honoring allowMoveInto on protected volumes, R6)
         elif head in MOVE_HEADS:
             sources, dest = _extract_move_src_dst(head, tokens)
-            for src in sources:
-                kind, label, _ = _match_protected_target(src, folder, config)
-                if kind:
-                    if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                        continue
-                    return "deny", f"Blocked: `{head}` moves/renames from {label}."
-            if dest:
-                kind, label, vol = _match_protected_target(dest, folder, config)
-                if kind == "volume" and vol is not None:
-                    dest_norm = norm_path(dest, cwd=folder)
-                    m_dest = re.match(r"^/([A-Za-z])(/.*)?$", dest.strip().strip('"').strip("'"))
-                    alt_dest = norm_path(f"{m_dest.group(1).upper()}:{m_dest.group(2) or '/'}") if m_dest else ""
-                    if any(
-                        is_under(dest_norm, allowed) or (alt_dest and is_under(alt_dest, allowed))
-                        for allowed in vol.allow_move_into
-                    ):
-                        continue  # Explicitly permitted archive/offload destination ("move, never delete")
-                    return (
-                        "deny",
-                        f"Blocked: `{head}` destination targets {label} outside configured allowMoveInto folders.",
-                    )
-                elif kind:
-                    if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                        continue
-                    return "deny", f"Blocked: `{head}` destination targets {label}."
+            verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override)
+            if verdict[0]:
+                return verdict
+
+        # find ... -delete / -exec rm (F4)
+        elif head in ("find", "find.exe"):
+            has_delete = "-delete" in tokens[1:]
+            has_exec_del = False
+            for idx, tok in enumerate(tokens[1:], start=1):
+                if tok in ("-exec", "-execdir", "-ok", "-okdir") and idx + 1 < len(tokens):
+                    if basename_lower(tokens[idx + 1]) in DELETE_HEADS:
+                        has_exec_del = True
+                        break
+            if has_delete or has_exec_del:
+                find_paths = _extract_find_paths(tokens)
+                verdict = _check_delete_targets(find_paths, "find", folder, config, raw_for_override)
+                if verdict[0]:
+                    return verdict
+
+        # rclone purge / delete / deletefile / sync / move (X5)
+        elif head in ("rclone", "rclone.exe"):
+            rclone_val_flags = {
+                "--config", "--filter", "--include", "--exclude", "--files-from",
+                "--transfers", "--checkers", "--bwlimit", "--log-file", "--log-level",
+            }
+            pos = []
+            i = 1
+            while i < len(tokens):
+                t = tokens[i]
+                if t in rclone_val_flags and i + 1 < len(tokens):
+                    i += 2
+                    continue
+                if t.startswith("-"):
+                    i += 1
+                    continue
+                pos.append(t)
+                i += 1
+            if pos:
+                rsub = pos[0].lower()
+                rargs = [a for a in pos[1:] if not _is_remote_rclone_spec(a)]
+                if rsub in ("purge", "delete", "deletefile", "rmdir", "rmdirs"):
+                    verdict = _check_delete_targets(rargs, f"rclone {rsub}", folder, config, raw_for_override)
+                    if verdict[0]:
+                        return verdict
+                elif rsub == "sync" and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
+                    verdict = _check_delete_targets([pos[2]], "rclone sync", folder, config, raw_for_override)
+                    if verdict[0]:
+                        return verdict
+                elif rsub == "move" and len(pos) >= 3:
+                    src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
+                    dst_l = "" if _is_remote_rclone_spec(pos[2]) else pos[2]
+                    verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override)
+                    if verdict[0]:
+                        return verdict
+
+        # git -C <protected> clean -f... (F4)
+        elif head in ("git", "git.exe"):
+            where = folder
+            i = 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                if tokens[i] == "-C" and i + 1 < len(tokens):
+                    c_dir = to_windows(tokens[i + 1])
+                    where = c_dir if absolute(c_dir) else os.path.join(folder, c_dir)
+                    i += 2
+                    continue
+                if tokens[i] in ("-c", "--git-dir", "--work-tree") and i + 1 < len(tokens):
+                    i += 2
+                    continue
+                i += 1
+            if i < len(tokens) and tokens[i] == "clean":
+                rest = tokens[i + 1 :]
+                if any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]) for a in rest):
+                    verdict = _check_delete_targets([where], "git clean -f", folder, config, raw_for_override)
+                    if verdict[0]:
+                        return verdict
 
         # robocopy /MIR or /PURGE, rsync --delete
         elif head in ("robocopy", "robocopy.exe"):
@@ -1210,32 +1787,53 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                             continue
                         return "deny", f"Blocked: `rsync --delete` targets {label}."
 
+        if next_op != "|":
+            pipe_gci_targets = []
+
     return None, ""
 
 
 def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
-    """Inspect python -c / node -e / perl -e / ruby -e code for direct destructive FS calls."""
+    """Inspect python/node/perl/ruby code for direct destructive FS or move calls."""
     fs_del_re = re.compile(
         r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink\s*\(|\brmdir\s*\(|"
-        r"\.rmSync\s*\(|\bfs\.rm\s*\(|\)\.rm\s*\(|\.unlinkSync\s*\(|\.rmdirSync\s*\(|"
+        r"\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(|"
         r"\brimraf\b|\bFileUtils\.rm_rf\b|\bremove_tree\b)"
     )
+    fs_move_re = re.compile(
+        r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?\s*\(|\bFileUtils\.mv\b)"
+    )
     for lang, code in snippets:
-        if not fs_del_re.search(code):
+        has_del = bool(fs_del_re.search(code))
+        has_move = bool(fs_move_re.search(code))
+        if not has_del and not has_move:
             continue
-        # Extract string literals that look like paths
-        for m in re.finditer(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""", code):
-            lit = m.group(1) or m.group(2)
-            if not lit:
-                continue
-            kind, label, _ = _match_protected_target(lit, cwd, config)
-            if kind:
-                if kind == "repo_path" and _has_override_token(raw_original_command, config):
-                    continue
-                return (
-                    "deny",
-                    f"Blocked: inline `{lang}` destructive filesystem call targets {label}.",
-                )
+        lits = [m.group(1) or m.group(2) for m in re.finditer(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""", code)]
+        lits = [x for x in lits if x]
+        if has_del:
+            for lit in lits:
+                kind, label, _ = _match_protected_target(lit, cwd, config)
+                if kind:
+                    if kind == "repo_path" and _has_override_token(raw_original_command, config):
+                        continue
+                    return (
+                        "deny",
+                        f"Blocked: inline `{lang}` destructive filesystem call targets {label}.",
+                    )
+        if has_move and len(lits) >= 2:
+            verdict = _check_move_pair([lits[0]], lits[1], f"{lang} move", cwd, config, raw_original_command)
+            if verdict[0]:
+                return verdict
+        elif has_move:
+            for lit in lits:
+                kind, label, _ = _match_protected_target(lit, cwd, config)
+                if kind:
+                    if kind == "repo_path" and _has_override_token(raw_original_command, config):
+                        continue
+                    return (
+                        "deny",
+                        f"Blocked: inline `{lang}` move/rename call targets {label}.",
+                    )
     return None, ""
 
 
@@ -1248,7 +1846,6 @@ def _is_git_worktree(repo_root, config):
     if not repo_root:
         return False
     dot_git = os.path.join(repo_root, ".git")
-    # In a linked git worktree, .git is a FILE; in a primary checkout, .git is a DIRECTORY.
     return os.path.isfile(dot_git)
 
 
@@ -1256,16 +1853,13 @@ def _is_shared_checkout_dir(target_dir, config):
     target_norm = norm_path(target_dir)
     if not target_norm:
         return False
-    # Explicit machine guard.json sharedCheckouts list
     for sc in config.shared_checkouts:
         if is_under(target_norm, sc):
             return not _is_git_worktree(sc, config)
-    # Repo .claude/harness.md opt-in (`Shared checkout: never switch branch`)
     if config.repo_is_shared_checkout and config.repo_root:
         repo_norm = norm_path(config.repo_root)
         if is_under(target_norm, repo_norm):
             return not _is_git_worktree(config.repo_root, config)
-    # If command ran `git -C <other_repo>` pointing to another repo with harness.md
     other_root = find_repo_root(target_dir)
     if other_root and other_root != config.repo_root:
         if _is_git_worktree(other_root, config):
@@ -1282,10 +1876,31 @@ def _is_shared_checkout_dir(target_dir, config):
     return False
 
 
+def is_owner_only_merge_dir(target_dir, config, base_cwd=""):
+    """True when target_dir belongs to a repo whose .claude/harness.md requires owner approval to merge."""
+    if not target_dir:
+        return bool(config and config.repo_owner_only_merge)
+    if config and config.repo_owner_only_merge:
+        if config.repo_root and is_under(norm_path(target_dir), norm_path(config.repo_root)):
+            return True
+        if not config.repo_root and (not base_cwd or is_under(norm_path(target_dir), norm_path(base_cwd))):
+            return True
+    other_root = find_repo_root(target_dir)
+    if other_root and (not config or not config.repo_root or norm_path(other_root) != norm_path(config.repo_root)):
+        hmd = os.path.join(other_root, ".claude", "harness.md")
+        try:
+            if os.path.isfile(hmd):
+                with open(hmd, encoding="utf-8", errors="ignore") as f:
+                    return has_owner_only_merge_policy(f.read())
+        except Exception:
+            return False
+    return False
+
+
 def check_shared_checkout(command, cwd, config):
     """Deny branch/working-tree mutation inside an opted-in shared checkout (never in a worktree)."""
     folder = to_windows(cwd)
-    for seg, _ in split_segments(command):
+    for seg, _ in iter_expanded_segments(command):
         tokens = strip_command_prefixes(tokenize_cmd(seg))
         if not tokens:
             continue
@@ -1297,7 +1912,6 @@ def check_shared_checkout(command, cwd, config):
         if head not in ("git", "git.exe"):
             continue
 
-        # Parse global git options before subcommand (specifically -C <dir>)
         where = folder
         i = 1
         while i < len(tokens) and tokens[i].startswith("-"):
@@ -1315,7 +1929,6 @@ def check_shared_checkout(command, cwd, config):
         sub = tokens[i]
         rest = tokens[i + 1 :]
 
-        # Read-only and worktree commands are always allowed
         if sub in ("fetch", "status", "log", "diff", "show", "worktree", "branch", "rev-parse", "remote"):
             continue
 

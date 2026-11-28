@@ -1,19 +1,22 @@
 {
   "name": "stewards-market",
-  "description": "Shared Claude Code workflow skills, Windows-hardened action guards, progressive-disclosure document deliverable guides, and kickoff/adversarial-review templates.",
+  "description": "Shared Claude Code workflow skills, Windows-hardened action guards, progressive-disclosure document deliverable guides, kickoff/adversarial-review templates, and vendor-free SEO/GEO skills.",
   "owner": {
     "name": "Common Stewards"
+  },
+  "metadata": {
+    "version": "0.4.0"
   },
   "plugins": [
     {
       "name": "team-harness",
       "source": "./plugins/team-harness",
-      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills), fresh-eyes reviewer agent, and Windows-hardened PreToolUse action guard."
+      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills), fresh-eyes reviewer agent, SessionStart environment diagnostics, and Windows-hardened PreToolUse action guard."
     },
     {
       "name": "skill-shell-guard",
       "source": "./plugins/skill-shell-guard",
-      "description": "Isolated PreSkillShellCommand allowlist blocking unsafe inline skill shell commands (requires Claude Code v2.1.332+)."
+      "description": "Isolated PreSkillShellCommand allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code v2.1.332+)."
     },
     {
       "name": "ambition-kit",
@@ -23,7 +26,12 @@
     {
       "name": "doc-deliverables",
       "source": "./plugins/doc-deliverables",
-      "description": "Progressive-disclosure guides and dependency checks for generating and editing .docx, .xlsx, and .pdf deliverables."
+      "description": "Apache-2.0 .docx, .xlsx, and .pdf creation, inspection, and verification skills adapted for Windows, markitdown, LibreOffice recalc.py, and repo-level document guards."
+    },
+    {
+      "name": "seo-geo",
+      "source": "./plugins/seo-geo",
+      "description": "Containerized SEOmator audit skill plus 7 curated, vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers."
     }
   ]
 }

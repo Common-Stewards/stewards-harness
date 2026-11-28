@@ -2,6 +2,19 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.4.0
+
+- **New `seo-geo` plugin (`0.1.0`, MIT License).** Added `seo-audit` (containerized `run-seomator.cmd`) and 7 curated, vendor-free SEO/GEO skills (`seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`, `seo-blog-images`, `proof-kb`), with audited scripts (`internal-link-graph.mjs`, `seo-image.mjs`, `verify-redirects.sh`) and MIT attribution in `NOTICE`.
+- **Upgraded `doc-deliverables` (`0.2.0`, Apache-2.0).** Expanded from a single stub into dedicated `docx`, `xlsx`, and `pdf` (`FORMS.md`, `REFERENCE.md`) skills plus Windows-adapted `scripts/recalc.py`, `scripts/office/soffice.py`, `scripts/check_doc_deps.py`, and `scripts/test_check_doc_deps.py`.
+- **Upgraded `ambition-kit` (`0.2.0`, Apache-2.0).** Kept published `kickoff-and-red-team` skill name while folding in Rieseberg + Four-Bucket principles, `effort: high`, Bucket 2 atomic rubric versioning, `J1`–`J4` gate table, decision-tape/shadow-mode scaling, and expanded `templates/kickoff-rubric.md`.
+- **Upgraded `team-harness` (`0.4.0`, Apache-2.0):**
+  - **SessionStart diagnostics (`F10`):** Wired `plugins/team-harness/scripts/check_python_env.py` as a fail-open `SessionStart` hook in `hooks/hooks.json` warning plainly on missing/WindowsApps-stubbed `python` or missing/invalid `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json`.
+  - **Wrapper & compound unwrapping (`F1`):** Added heredoc extraction, inline shell/PowerShell variable expansion, and unwrapping for `eval`, `wsl`, `iex`/`Invoke-Expression`, `Invoke-Command`, `Start-Process`, `timeout`/`exec`/`nice`, `{ ... }`/`( ... )` scriptblocks, `if...then`/`for...do`, pipe-to-`xargs`, `python3.x`, and `-Ic` bundled flags.
+  - **Git & production guard hardening (`F2`/`F3`/`F6`):** Caught `git -c alias.p=push`, `git push --repo=origin main`, `git push origin @`, `main>/dev/null`, configurable `protectedBranches`/`Default branch`, `wrangler deploy -e production`, `wrangler pages deploy --branch main`, and `npm run-script prod:`; eliminated false positives on `git push --tags`, `cat`/`git add scripts/prod-*.mjs`, `wrangler tail --env production`, and prose inside heredocs.
+  - **GitHub write & merge-policy hardening:** Held any `gh pr merge` (even without `--admin`) when `.claude/harness.md` declares an owner-only merge policy (`May merge without the owner/admin: nothing|none`, `Always waits for the owner/admin: every change`, `Owner-only merge: true|yes`); hardened `gh api` writes to catch glued `-fbranch=main`/`-fbranch=master`/`--field=branch=main` and `PUT`/`DELETE` calls to `contents/` that omit a non-default `branch=<other>` (writes to `branch=feat/x` stay allowed).
+  - **Indirect delete & path protection (`F4`/`X5`):** Expanded `$HOME` / `$env:USERPROFILE` / `%USERPROFILE%` and fixed `~/.claude*` & `/c/*`; added guards for `-LiteralPath:`, `Get-ChildItem | Remove-Item`, `find -delete`/`-exec rm`, `rclone purge|sync|delete|move`, `git -C ... clean -f`, `fs.promises.rm`, and `shutil.move`/`os.rename`.
+- **P5 §6 anti-bypass & public-safety hardening (`F8`/`F9`/`X7`):** Upgraded `plugins/team-harness/scripts/check_skills.py` (+ `test_check_skills.py`) with P5 §6 anti-bypass and leak rules; upgraded `scripts/check_public_safety.py` (+ `test_check_public_safety.py`) to scan `evals/`, support `--forbidden-terms <list-or-file>` and `STEWARDS_FORBIDDEN_TERMS`, scan git commit authors/emails/messages, and catch non-UTF-8/binary surprises; pinned `@anthropic-ai/claude-code@2.1.332` and added all unit tests to `.github/workflows/check.yml`.
+
 ## 0.3.1
 
 Patch release for `team-harness` before the marketplace cutover. Other plugins are unchanged.

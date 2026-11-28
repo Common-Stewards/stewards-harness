@@ -15,7 +15,16 @@ Third-Party Attributions
    with Windows hardening (exec-form Python invocation, CLAUDE_CONFIG_DIR support,
    CRLF normalization, and strict `gh --repo OWNER/REPO` validation).
 
-2. `plugins/doc-deliverables/` progressive-disclosure patterns for `.docx`, `.xlsx`,
-   and `.pdf` workflows are informed by and adapted from Anthropic's `anthropics/skills`
-   (`skills/docx`, `skills/xlsx`, `skills/pdf`, `skills/skill-creator`), each licensed
-   under the Apache License, Version 2.0.
+2. `plugins/doc-deliverables/` (`docx`, `xlsx`, `pdf`, `scripts/recalc.py`, and
+   `scripts/office/soffice.py`) is adapted from Anthropic's `anthropics/skills`
+   (`skills/docx`, `skills/xlsx`, `skills/pdf`), licensed under the Apache License,
+   Version 2.0. See `plugins/doc-deliverables/LICENSE` and `plugins/doc-deliverables/NOTICE`.
+
+3. `plugins/seo-geo/` is licensed under the MIT License (`plugins/seo-geo/LICENSE`
+   and `plugins/seo-geo/NOTICE`) and adapts MIT-licensed upstream works:
+   - `Illyism/seo-skills` (Copyright (c) 2026 Ilias Ism): `seo-roast`,
+     `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`,
+     `seo-blog-images`, and `proof-kb` (with AI image generation disabled, third-party
+     SaaS upsells stripped, and script safety hardening applied).
+   - `seo-skills/seo-audit-skill` (Copyright (c) 2024-present SEOmator): `seo-audit`
+     (containerized via `run-seomator.cmd` with zero host global installs).

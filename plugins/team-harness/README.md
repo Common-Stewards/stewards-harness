@@ -1,7 +1,13 @@
-# Team Harness Plugin
+# Team Harness (`team-harness@stewards-market`)
 
-Shared Claude Code workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), a read-only fresh-eyes `reviewer` agent (`model: inherit`), and a Windows-hardened `PreToolUse` action guard (`scripts/guard_actions.py` + `scripts/unwrap.py`).
+Shared Claude Code workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), a read-only fresh-eyes `reviewer` agent (`model: inherit`), a fail-open `SessionStart` Python/`guard.json` environment check, and a Windows-hardened `PreToolUse` action guard (`scripts/guard_actions.py` + `scripts/unwrap.py`).
 
-The action guard unwraps nested shell commands (`bash -c`, `cmd /c`, `powershell -Command`/`-EncodedCommand`, `python -c`, `node -e`, pipe-to-shell), holds irreversible sends, deletes, default-branch pushes, `gh auth switch`, and production commands for human confirmation (`ask`), and denies ad-spend writes and destructive operations on system roots or config-declared protected paths. It runs fail-open via exec-form `python` so a broken runtime never locks out chats.
+## Install
+
+```text
+/plugin install team-harness --marketplace Common-Stewards/stewards-harness
+```
+
+The action guard unwraps nested shell commands (`sh`/`bash`/`zsh -c`, `cmd /c`, `powershell`/`pwsh -Command`/`-EncodedCommand`, `python -c`/heredocs, `node -e`, `eval`, `wsl`, `xargs`, `iex`, `Invoke-Command`, `Start-Process`, pipe-to-shell), holds irreversible sends, deletes, default-branch pushes, `gh auth switch`, and production commands for human confirmation (`ask`), and denies ad-spend writes and destructive operations (`rm`, `Remove-Item`, `Get-ChildItem | Remove-Item`, `find -delete`/`-exec`, `rclone purge|sync|delete`, `git clean -f`, `robocopy /MIR`) on system roots or config-declared protected paths. Both `SessionStart` and `PreToolUse` hooks run fail-open via exec-form `python` so a missing runtime never locks out chats.
 
 Copy `templates/harness.md` to `.claude/harness.md` in each project and configure optional per-machine protections in `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json`.

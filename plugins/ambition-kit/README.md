@@ -1,7 +1,14 @@
-# Ambition Kit Plugin
+# Ambition Kit (`ambition-kit@stewards-market`)
 
-Reusable project kickoff, Four-Bucket Decision Cascade allocation, and Outside-Judge adversarial review templates for high-stakes technical and operational deliverables.
+Project kickoff and adversarial-review skill and template combining Rieseberg's Altitude, Depth, Outside Judge, and Range dimensions with the Four-Bucket Decision Cascade.
 
-Includes the `kickoff-and-red-team` skill and `templates/kickoff-rubric.md` so teams separate deterministic code (Bucket 1), bounded atomic rubrics with explicit `UNCERTAIN` escalation (Bucket 2), interdisciplinary specialist synthesis (Bucket 3), and human-only irreversible approvals (Bucket 4) before writing code or prose.
+## Install
 
-Enable `ambition-kit@stewards-market` in `.claude/settings.json` and invoke `ambition-kit:kickoff-and-red-team` when starting a new initiative or running a pre-handoff red-team check.
+```text
+/plugin install ambition-kit --marketplace Common-Stewards/stewards-harness
+```
+
+## Contents
+
+- `skills/kickoff-and-red-team/SKILL.md` (`ambition-kit:kickoff-and-red-team`) — partitions workflows across Buckets 1–4 before implementation, enforces independent Outside Judge verification, gates deliverables with `J1`–`J4` before human sign-off, and documents decision-tape / shadow-mode scaling.
+- `templates/kickoff-rubric.md` — copyable kickoff brief, interdisciplinary specialist crew matrix, `J1`–`J4` adversarial review gate, and decision-tape log schema.

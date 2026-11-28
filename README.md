@@ -1,17 +1,18 @@
 # Stewards Harness (`stewards-market`)
 
-A public, client-agnostic Claude Code plugin marketplace providing shared workflow skills, Windows-hardened action guards, document deliverable patterns, and structured kickoff/adversarial-review templates.
+A public, client-agnostic Claude Code multi-plugin marketplace providing shared workflow skills, Windows-hardened action guards, document deliverable workflows, kickoff/adversarial-review templates, and vendor-free SEO/GEO skills.
 
 Nothing in this repository names a client, project, machine, or person. Machine-local protections load from `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json`, and project-specific rules live in each project's `.claude/harness.md` and `.claude/guard-paths.json`. See [`SECURITY.md`](SECURITY.md).
 
 ## Plugins
 
-| Plugin | Version | What it provides |
-|---|---|---|
-| **`team-harness`** | `0.3.1` | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), read-only `reviewer` agent (`model: inherit`), and the Windows-hardened `PreToolUse` action guard (`guard_actions.py` + `unwrap.py`). |
-| **`skill-shell-guard`** | `0.1.0` | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
-| **`ambition-kit`** | `0.1.0` | `kickoff-and-red-team` skill and reusable Four-Bucket Decision Cascade + Outside-Judge adversarial review rubric template. |
-| **`doc-deliverables`** | `0.1.0` | Progressive-disclosure `.docx`, `.xlsx`, and `.pdf` authoring/QA guides plus `check_doc_deps.py` environment checker. |
+| Plugin | Version | License | What it provides |
+|---|---|---|---|
+| **`team-harness`** | `0.4.0` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action guard (`guard_actions.py` + `unwrap.py`). |
+| **`skill-shell-guard`** | `0.1.0` | Apache-2.0 | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
+| **`ambition-kit`** | `0.2.0` | Apache-2.0 | `kickoff-and-red-team` skill and `templates/kickoff-rubric.md` uniting Rieseberg Altitude/Depth/Outside Judge/Range with the Four-Bucket Decision Cascade, `J1`–`J4` gate, and decision-tape scaling. |
+| **`doc-deliverables`** | `0.2.0` | Apache-2.0 | Dedicated `docx`, `xlsx`, and `pdf` (`FORMS.md`, `REFERENCE.md`) authoring/QA skills adapted from `anthropics/skills` for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
+| **`seo-geo`** | `0.1.0` | MIT | Containerized `seo-audit` (`run-seomator.cmd`) plus 7 vendor-free SEO/GEO skills (`seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`, `seo-blog-images`, `proof-kb`) adapted for Astro, Markdown, and Cloudflare Workers. |
 
 ## Set up a project
 
@@ -25,12 +26,14 @@ Nothing in this repository names a client, project, machine, or person. Machine-
          "source": {
            "source": "github",
            "repo": "Common-Stewards/stewards-harness",
-           "ref": "v0.3.1"
+           "ref": "v0.4.0"
          }
        }
      },
      "enabledPlugins": {
-       "team-harness@stewards-market": true
+       "team-harness@stewards-market": true,
+       "doc-deliverables@stewards-market": true,
+       "ambition-kit@stewards-market": true
      }
    }
    ```
@@ -40,15 +43,15 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
    ```json
    {
-     "protectedPaths": ["G:/Shared drives/Example"],
+     "protectedPaths": ["G:/Shared drives/Example-Shared-Drive"],
      "overrideToken": "REPO_FILE_OVERRIDE:"
    }
    ```
 
 ## Windows & Teammate Notes
 
-- `team-harness` invokes Python in exec form (`"command": "python"`, `"args": [...]`) with fail-open error handling so a missing Python installation or Windows Store alias never blocks interactive chats.
-- Run `python plugins/team-harness/scripts/check_python_env.py` to verify `python` resolves to a real Python 3.9+ interpreter (not `WindowsApps`).
+- `team-harness` invokes Python in exec form (`"command": "python"`, `"args": [...]`) with fail-open error handling (`SessionStart` + `PreToolUse`) so a missing Python installation or Windows Store alias never blocks interactive chats.
+- Run `python plugins/team-harness/scripts/check_python_env.py` (or let `SessionStart` warn automatically) to verify `python` resolves to a real Python 3.9+ interpreter (not `WindowsApps`) and `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` is configured.
 - Only enable `skill-shell-guard@stewards-market` on Claude Code `v2.1.332+`.
 
 ## Development & Verification
@@ -58,9 +61,11 @@ python plugins/team-harness/scripts/test_guard_actions.py
 python plugins/team-harness/scripts/test_unwrap.py
 python plugins/team-harness/scripts/test_check_skills.py
 python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
+python plugins/doc-deliverables/scripts/test_check_doc_deps.py
+python scripts/test_check_public_safety.py
 python plugins/team-harness/scripts/check_skills.py .
 python scripts/check_public_safety.py .
-claude plugin validate .
+claude plugin validate --strict .
 ```
 
-Every pull request runs `.github/workflows/check.yml`, enforcing unit tests, skill linting, version bumps (`scripts/check_version.py`), public-safety scanning (`scripts/check_public_safety.py`), and `claude plugin validate`.
+Every pull request runs `.github/workflows/check.yml`, enforcing unit tests, skill and anti-bypass linting, version bumps (`scripts/check_version.py`), public-safety scanning across files (`evals/` included) and commit metadata (`scripts/check_public_safety.py`), and pinned `claude plugin validate --strict` checks across the marketplace and all 5 plugins.

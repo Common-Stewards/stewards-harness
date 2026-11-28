@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Unit tests for unwrap.py covering Windows wrappers, A2-A6, and R5-R7.
+"""Unit tests for unwrap.py covering Windows wrappers, F1-F6/X5 hardening, A2-A6, and R5-R7.
 
 Run: python plugins/team-harness/scripts/test_unwrap.py
 """
 import base64
 import json
-import os
 import sys
 import tempfile
 import unittest
@@ -32,41 +31,48 @@ class PowerShellParserTests(unittest.TestCase):
             r'powershell -NoProfile -ExecutionPolicy Bypass -File .claude\scripts\Set-DocxText.ps1 -Path "Section-C.docx"',
             r'pwsh -NoProfile -File scripts\check.ps1 --flag Section-C.docx',
             r'git -C C:\repo status',
-            r'powershell -NoProfile -File .claude\scripts\Get-GrantFeeds.ps1 -MarkSeen',
+            r'powershell -NoProfile -File .claude\scripts\Get-FeedDigest.ps1 -MarkSeen',
         ]
         for c in cmds:
-            inner, interp, flags = unwrap.extract_wrapped_commands(c)
+            inner, _, flags = unwrap.extract_wrapped_commands(c)
             self.assertEqual(len(inner), 1, f"Should not unwrap: {c} -> {inner}")
             self.assertEqual(flags, [], c)
             self.assertIsNone(run_shell(c)[0], c)
 
     def test_encoded_command_benign_malicious_and_undecodable(self):
-        # Benign encoded command passes
         benign = f"powershell -NoProfile -EncodedCommand {ps_b64('Get-Date')}"
         self.assertIsNone(run_shell(benign)[0])
 
-        # Encoded destructive command denied
         evil = f"pwsh -enc {ps_b64('Remove-Item -Recurse -Force ~/.ssh')}"
         self.assertEqual(run_shell(evil)[0], "deny")
 
-        # Encoded push to main asks (same verdict as direct)
         push = f"powershell -ec {ps_b64('git push origin main')}"
         self.assertEqual(run_shell(push)[0], "ask")
 
-        # Undecodable base64 denied
         bad = "powershell -EncodedCommand NOT_VALID_BASE64!!!"
         self.assertEqual(run_shell(bad)[0], "deny")
 
-        # FromBase64String piped to iex denied
         iex_b64 = "[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('ZWNobyBoaQ==')) | iex"
         self.assertEqual(run_shell(iex_b64)[0], "deny")
 
+    def test_f1_compound_and_wrapper_unwrapping(self):
+        for cmd in (
+            "if true; then git push origin main; fi",
+            "for r in a; do git push origin main; done",
+            "{ git push origin main; }",
+            "(git push origin main)",
+            "exec git push origin main",
+            "timeout 60 git push origin main",
+            "& { git push origin main }",
+            "Invoke-Expression 'git push origin main'",
+            "$c='git push origin main'; iex $c",
+            'pwsh -NoProfile -Command "& { git push origin main }"',
+        ):
+            self.assertEqual(run_shell(cmd)[0], "ask", cmd)
+
     def test_nesting_depth_cap_asks(self):
-        nested = 'bash -c "bash -c \'bash -c \\"bash -c \\\\\\"bash -c echo\\\\\\"\\"\'"'
-        # Direct call at MAX_UNWRAP_DEPTH triggers ask
         _, _, flags = unwrap.extract_wrapped_commands("echo hi", depth=unwrap.MAX_UNWRAP_DEPTH)
         self.assertEqual(flags[0][0], "ask")
-        self.assertIsNotNone(nested)
 
 
 class ProtectedPathsAndVolumesTests(unittest.TestCase):
@@ -89,6 +95,12 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             "rm -rf ~/.ssh",
             "rm -rf ~/.claude",
             "rm -rf ~/.claude-work",
+            "rm -rf ~/.claude-alt",
+            "rm -rf ~/.claude*",
+            "rm -rf $HOME/.claude",
+            r"Remove-Item -Recurse -Force $env:USERPROFILE\.ssh",
+            "rm -rf %USERPROFILE%\\.claude",
+            "rm -rf /c/*",
             'Remove-Item -Recurse -Force "C:\\"',
             'bash -c "rm -rf ~/.ssh"',
             "python -c \"import shutil; shutil.rmtree('~/.claude')\"",
@@ -96,21 +108,58 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
 
+    def test_f4_x5_indirect_deletes_heredocs_and_rclone_denied(self):
+        cfg = self.make_media_cfg()
+        cmds = [
+            r"Remove-Item -LiteralPath:F:\Archive\old -Recurse",
+            r"Get-ChildItem F:\Archive | Remove-Item -Recurse -Force",
+            r"Get-ChildItem F:\Archive | Where-Object { $_.Length -gt 0 } | Remove-Item -Force",
+            r"$p='F:\Archive\old'; Remove-Item -Recurse $p",
+            "find F:/Archive -name '*.tmp' -delete",
+            "find F:/Archive -type f -exec rm {} +",
+            "find F:/Archive -name '*.tmp' | xargs rm -rf",
+            "python - <<'EOF'\nimport shutil\nshutil.rmtree('F:/Archive/old')\nEOF",
+            "python -Ic \"import shutil; shutil.rmtree('F:/Archive/old')\"",
+            "node -e \"require('fs').promises.rm('F:/Archive/old',{recursive:true})\"",
+            "python -c \"import shutil; shutil.move('F:/Archive/old','C:/x')\"",
+            r"pwsh -Command { Remove-Item F:\Archive\old -Recurse }",
+            r"Start-Process powershell -ArgumentList '-c','Remove-Item F:\Archive\old -Recurse'",
+            "git -C F:/Archive clean -fdx",
+            r"rclone purge F:\Archive\old",
+            r"rclone delete F:\Archive\old",
+            r"rclone sync C:\empty F:\Archive",
+            r'rclone purge "G:\Shared drives\Org-Drive\sub"',
+        ]
+        for cmd in cmds:
+            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
+
+        # Remote-to-local safe rclone copy or move INTO allowMoveInto passes
+        self.assertIsNone(run_shell(r"rclone copy remote:bucket C:\staging", config=cfg)[0])
+        self.assertIsNone(run_shell(r"rclone move C:\staging\clip.mp4 F:\Offload\Incoming\clip.mp4", config=cfg)[0])
+
+    def test_f6_heredoc_prose_notes_never_false_positive(self):
+        cfg = self.make_media_cfg()
+        notes_push = "cat > NOTES.md <<'EOF'\nDeploy: merge the PR; never\ngit push origin main\nEOF"
+        notes_del = "cat > NOTES.md <<'EOF'\nRemove-Item -Recurse F:\\Archive\\old\nEOF"
+        self.assertIsNone(run_shell(notes_push, config=cfg)[0])
+        self.assertIsNone(run_shell(notes_del, config=cfg)[0])
+
+        # Python heredoc subprocess IS still caught
+        py_push = "python - <<'EOF'\nimport subprocess\nsubprocess.run(['git','push','origin','main'])\nEOF"
+        self.assertEqual(run_shell(py_push, config=cfg)[0], "ask")
+
     def test_r6_volume_allow_move_into_vs_delete(self):
         """R6: allow moving local files INTO configured allowMoveInto folder; deny deletes or moves OUT."""
         cfg = self.make_media_cfg()
-        # Allowed: offload move INTO approved archive folder
         self.assertIsNone(
             run_shell(r'Move-Item -Path "C:\staging\clip.mp4" -Destination "F:\Offload\Incoming\clip.mp4"', config=cfg)[0]
         )
         self.assertIsNone(
             run_shell('mv /c/staging/clip.mp4 /f/Offload/Incoming/clip.mp4', config=cfg)[0]
         )
-        # Allowed: read-only media inspection / ffmpeg reading from F: and writing to C:
         self.assertIsNone(
             run_shell('ffprobe "F:/Raw/clip.mp4" && ffmpeg -i "F:/Raw/clip.mp4" "C:/out/preview.mp4"', config=cfg)[0]
         )
-        # Denied: delete anywhere on protected volume (even inside allowMoveInto)
         self.assertEqual(
             run_shell(r'Remove-Item -Force "F:\Offload\Incoming\clip.mp4"', config=cfg)[0], "deny"
         )
@@ -120,14 +169,12 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         self.assertEqual(
             run_shell(r'[IO.File]::Delete("F:\Raw\clip.mp4")', config=cfg)[0], "deny"
         )
-        # Denied: move OUT of protected volume or INTO non-allowed folder on volume
         self.assertEqual(
             run_shell(r'Move-Item "F:\Raw\clip.mp4" "C:\tmp\clip.mp4"', config=cfg)[0], "deny"
         )
         self.assertEqual(
             run_shell(r'Move-Item "C:\staging\clip.mp4" "F:\Raw\clip.mp4"', config=cfg)[0], "deny"
         )
-        # Denied: delete on protected shared drive path
         self.assertEqual(
             run_shell(r'Remove-Item "G:\Shared drives\Org-Drive\report.docx"', config=cfg)[0], "deny"
         )
@@ -164,13 +211,13 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             'git commit -m "fix: guard against rm -rf / and git push origin main"',
             'rg "Remove-Item" scripts/',
             'git log --grep="push origin main"',
+            "python -c \"print('git push origin main is held')\"",
         ):
             self.assertIsNone(run_shell(cmd)[0], cmd)
 
 
 class SharedCheckoutAndWorktreeTests(unittest.TestCase):
     def test_a2_r7_shared_checkout_blocks_primary_allows_worktree(self):
-        # Primary shared checkout (is_worktree_fn -> False)
         cfg_primary = unwrap.GuardConfig(
             repo_root="C:/repos/shared",
             repo_is_shared_checkout=True,
@@ -201,7 +248,6 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
         ):
             self.assertEqual(run_shell(cmd, cwd="C:/repos/shared", config=cfg_primary)[0], "deny", cmd)
 
-        # Safe reads, worktree creation, and specific-file checkout stay allowed
         for cmd in (
             "git fetch origin",
             "git status",
@@ -218,7 +264,6 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
         ):
             self.assertIsNone(run_shell(cmd, cwd="C:/repos/shared", config=cfg_primary)[0], cmd)
 
-        # Linked worktree (is_worktree_fn -> True): branch switches MUST pass!
         cfg_wt = unwrap.GuardConfig(
             repo_root="C:/repos/wt-feat",
             repo_is_shared_checkout=True,
@@ -228,16 +273,15 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
             self.assertIsNone(run_shell(cmd, cwd="C:/repos/wt-feat", config=cfg_wt)[0], cmd)
 
     def test_non_shared_repo_allows_branch_workflow(self):
-        """A2: repos without the harness.md marker (e.g. per-person clones) allow git switch/checkout."""
         cfg = unwrap.GuardConfig(repo_root="C:/repos/personal", repo_is_shared_checkout=False)
-        for cmd in ("git switch -c feat/grant-update", "git checkout main", "git stash"):
+        for cmd in ("git switch -c feat/update", "git checkout main", "git stash"):
             self.assertIsNone(run_shell(cmd, cwd="C:/repos/personal", config=cfg)[0], cmd)
 
     def test_config_loader_reads_files_cleanly(self):
         with tempfile.TemporaryDirectory() as td:
             cdir = Path(td) / "cfg"
             repo = Path(td) / "repo"
-            (cdir).mkdir()
+            cdir.mkdir()
             (repo / ".git").mkdir(parents=True)
             (repo / ".claude").mkdir(parents=True)
             (cdir / "guard.json").write_text(
@@ -248,7 +292,7 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (repo / ".claude" / "harness.md").write_text(
-                "# Harness\nShared checkout: never switch branch\n",
+                "# Harness\n- **Default branch:** `release-main`\nShared checkout: never switch branch\n",
                 encoding="utf-8",
             )
             (repo / ".claude" / "guard-paths.json").write_text(
@@ -261,14 +305,13 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
                 volume_labels={"archive": "f:/"},
             )
             self.assertTrue(cfg.repo_is_shared_checkout)
+            self.assertIn("release-main", cfg.protected_branches)
             self.assertEqual(len(cfg.protected_volumes), 1)
             self.assertEqual(cfg.protected_volumes[0].root, "f:/")
             self.assertEqual(cfg.protected_volumes[0].allow_move_into, ["f:/drop"])
             self.assertEqual(cfg.repo_override_token, "ALLOW_IT:")
-            # Verify primary .git directory is NOT detected as a worktree
             self.assertFalse(unwrap._is_git_worktree(str(repo), cfg))
 
-            # Now simulate a worktree where .git is a FILE
             wt = Path(td) / "wt"
             wt.mkdir()
             (wt / ".git").write_text("gitdir: ../repo/.git/worktrees/wt\n", encoding="utf-8")
@@ -341,7 +384,7 @@ class CommandSubstitutionAndCompoundTests(unittest.TestCase):
 
 
 class GitHubWriteTests(unittest.TestCase):
-    """0.3.1 (X4): GitHub writes that skip review."""
+    """0.3.1 (X4) + 0.4.0 GitHub write & owner-only merge policy hardening."""
 
     def test_held(self):
         for cmd in (
@@ -351,6 +394,15 @@ class GitHubWriteTests(unittest.TestCase):
             "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc",
             "gh api repos/o/r/git/refs/heads/master -f sha=abc -F force=true",
             "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -f branch=main",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -fbranch=main",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -fbranch=master",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -Fbranch=main",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== --field=branch=main",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== --raw-field=branch=main",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg==",
+            "gh api -X DELETE repos/o/r/contents/README.md -f message=m -f sha=abc",
+            "gh api -X PUT repos/o/r/contents/README.md --input payload.json",
+            "gh api -X PUT -f message=a/b repos/o/r/contents/README.md",
             "gh api -X POST repos/o/r/rulesets --input r.json",
             'bash -c "gh pr merge 5 --admin --merge"',
         ):
@@ -361,10 +413,65 @@ class GitHubWriteTests(unittest.TestCase):
             "gh pr merge 48 --squash",
             "gh api repos/o/r/branches/main/protection",
             "gh api repos/o/r/git/refs/heads/main",
+            "gh api repos/o/r/contents/README.md",
             "gh api -X POST repos/o/r/issues -f title=t",
             "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -f branch=feat/x",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -fbranch=feat/x",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== --field=branch=feat/x",
+            "gh api -X DELETE repos/o/r/contents/README.md -f message=m -f sha=abc -fbranch=feat/x",
+            "gh api -X PUT -f branch=feat/x repos/o/r/contents/README.md -f message=a/b",
         ):
             self.assertIsNone(run_shell(cmd)[0], cmd)
+
+    def test_owner_only_merge_policy_loader_and_guard(self):
+        owner_cfg = unwrap.GuardConfig(repo_owner_only_merge=True)
+        for cmd in (
+            "gh pr merge 48 --squash",
+            "gh pr merge",
+            'bash -c "gh pr merge 5 --merge"',
+            "gh -R example/repo pr merge 12 --squash",
+        ):
+            dec, reason = run_shell(cmd, config=owner_cfg)
+            self.assertEqual(dec, "ask", cmd)
+            self.assertIn(".claude/harness.md", reason)
+
+        normal_cfg = unwrap.GuardConfig(repo_owner_only_merge=False)
+        self.assertIsNone(run_shell("gh pr merge 48 --squash", config=normal_cfg)[0])
+        self.assertEqual(run_shell("gh pr merge 48 --squash --admin", config=normal_cfg)[0], "ask")
+
+        with tempfile.TemporaryDirectory() as td:
+            owner_repo = Path(td) / "owner-repo"
+            normal_repo = Path(td) / "normal-repo"
+            for r in (owner_repo, normal_repo):
+                (r / ".git").mkdir(parents=True)
+                (r / ".claude").mkdir(parents=True)
+
+            (normal_repo / ".claude" / "harness.md").write_text(
+                "- **May merge without the owner once the check passes:** docs, data\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(unwrap.load_guard_config(str(normal_repo), config_dir=td).repo_owner_only_merge)
+            self.assertIsNone(guard.shell_decision("gh pr merge 48 --squash", str(normal_repo))[0])
+            self.assertEqual(guard.shell_decision("gh pr merge 48 --squash --admin", str(normal_repo))[0], "ask")
+
+            for policy in (
+                "- **May merge without the owner once the check and a fresh-eyes review pass:** nothing\n",
+                "May merge without the admin: none\n",
+                "- **Always waits for the owner:** every change\n",
+                "Owner-only merge: true\n",
+                "Owner only merge: yes\n",
+            ):
+                (owner_repo / ".claude" / "harness.md").write_text(policy, encoding="utf-8")
+                loaded = unwrap.load_guard_config(str(owner_repo), config_dir=td)
+                self.assertTrue(loaded.repo_owner_only_merge, policy)
+                dec, reason = guard.shell_decision("gh pr merge 48 --squash", str(owner_repo))
+                self.assertEqual(dec, "ask", policy)
+                self.assertIn(".claude/harness.md", reason)
+
+            # Navigating via `cd` across repos switches to the target repo's harness.md
+            dec, _ = guard.shell_decision(f'cd "{owner_repo}" && gh pr merge 9', str(normal_repo))
+            self.assertEqual(dec, "ask")
+            self.assertIsNone(guard.shell_decision(f'cd "{normal_repo}" && gh pr merge 9', str(owner_repo))[0])
 
 
 if __name__ == "__main__":

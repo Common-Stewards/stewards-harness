@@ -1,0 +1,19 @@
+Document Deliverables Plugin (`doc-deliverables`)
+Copyright 2026 Common Stewards
+
+This plugin includes modified works adapted from the `anthropics/skills`
+repository (`skills/docx`, `skills/xlsx`, `skills/pdf`), licensed under the
+Apache License, Version 2.0:
+  https://github.com/anthropics/skills
+
+Summary of modifications by Common Stewards (2026):
+- Added explicit `model` and `effort` skill frontmatter and progressive-disclosure
+  TOC sections for reference files.
+- Adapted instructions for Windows execution (`python` vs. `python3` Windows Store
+  stubs, Python `zipfile` folder-entry stripping, `markitdown` local reads).
+- Added repository-level document-guard deference (checking `.claude/harness.md`,
+  `.claude/guard-paths.json`, and project `.claude/scripts/` helpers first).
+- Adapted `scripts/office/soffice.py` and `scripts/recalc.py` to skip the Linux
+  `LD_PRELOAD` AF_UNIX shim on Windows and locate Windows LibreOffice installs.
+- Added `scripts/check_doc_deps.py` to verify document dependencies and flag
+  Windows Store `python`/`python3` App Execution Alias stubs.

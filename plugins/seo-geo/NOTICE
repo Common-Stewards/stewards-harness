@@ -1,0 +1,19 @@
+SEO & GEO Plugin (`seo-geo`)
+
+Adapted from MIT-licensed upstream skill collections:
+1. `Illyism/seo-skills` (Copyright (c) 2026 Ilias Ism, MIT License):
+   - `seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`,
+     `domain-migration`, `seo-blog-images`, and `proof-kb`.
+2. `seo-skills/seo-audit-skill` (Copyright (c) 2024-present SEOmator, MIT License):
+   - `seo-audit`.
+
+Modifications by Common Stewards (2026):
+- Containerized `seo-audit` around `run-seomator.cmd` (zero host `npm install -g`
+  or unpinned `npx -y`).
+- Added Astro, Markdown/TinaCMS, and Cloudflare Workers (`_redirects`, `src/worker.ts`)
+  patterns across technical SEO, internal linking, and domain migration skills.
+- Disabled AI image generation completely in `seo-blog-images` (real photos,
+  real Playwright screenshots, and deterministic SVG charts via `sharp` only).
+- Stripped all third-party SaaS upsells and external MCP marketing prompts.
+- Added explicit `model` and `effort` frontmatter and kept every `SKILL.md`
+  body under 500 lines.

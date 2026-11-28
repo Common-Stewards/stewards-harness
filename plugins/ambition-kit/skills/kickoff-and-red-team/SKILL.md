@@ -1,22 +1,47 @@
 ---
 name: kickoff-and-red-team
-description: Structures a high-stakes project kickoff and adversarial review by separating work into deterministic code, bounded rubrics, specialist analysis, and human-only approvals, verified by an independent Outside Judge. Use when kicking off a new project, designing an evaluation rubric, or running a pre-handoff adversarial review.
+description: Structures ambitious project kickoffs and adversarial pre-human reviews using Rieseberg's Altitude, Depth, Outside Judge, and Range dimensions mapped onto the Four-Bucket Decision Cascade. Use when kicking off a new project, scoping a deliverable, designing an evaluation rubric, or running a pre-handoff adversarial review for Bucket 4 sign-off.
 model: inherit
-effort: medium
+effort: high
 ---
 
 # Kickoff and Adversarial Review
 
-Frame the work around the real decision behind the deliverable before writing code or prose, then verify results with an independent Outside Judge rather than self-grading.
+Frame every non-trivial project as a verifiable decision system rather than prose. Copy or fill [kickoff-rubric.md](../../templates/kickoff-rubric.md) before starting implementation, and run its adversarial review gate (`J1`–`J4`) before handing the result to the human owner.
 
-## Procedure
+## Core Principles
 
-1. Copy the brief template at [`../../templates/kickoff-rubric.md`](../../templates/kickoff-rubric.md) into the task or project plan.
-2. **Altitude (goal behind the goal):** State the job as a verb (what a person needs to decide, verify, or prevent), set a concrete target, and assign every step to one of four buckets:
-   - **Bucket 1 (deterministic code):** math, dates, schema validation, privacy scans, file/git guards.
-   - **Bucket 2 (bounded rubric):** atomic observable `PASS` / `FAIL` / `UNCERTAIN` checks with an explicit escalation path.
-   - **Bucket 3 (LLM synthesis and exploration):** drafting, code generation, modeling, and adversarial refutation only after Bucket 1 and Bucket 2 constraints are defined.
-   - **Bucket 4 (human-only irreversible):** deploying to production, sending external messages, publishing, spending money, or pushing directly to `main` when project policy requires review or when in doubt.
-3. **Depth (rawest permitted material and instruments):** Work from primary logs, raw CSVs, schemas, or official specs rather than secondary summaries. Mark missing inputs `[MISSING]` instead of guessing. Run real deterministic tools (tests, linters, spreadsheets, scripts) as your first Outside Judge.
-4. **Range (interdisciplinary crew, not roleplay):** Assign 2 to 4 concrete analytical roles driven by the job's verbs (systems analyst, domain practitioner, adversarial red team, operator/editor) and specify what each computes or tries to falsify.
-5. **Adversarial review gate:** Before handing work to a human reviewer, complete checks `J1` through `J4` in the template using raw command output and isolate all `UNCERTAIN` items and Bucket 4 decisions at the top.
+1. **Speed comes last.** Never optimize prose speed before sorting steps into the Four-Bucket Decision Cascade.
+2. **Altitude (goal behind the goal).** Lift the request from an isolated artifact to the system or decision it serves. State the job as a verb ("who needs to decide, verify, prevent, or adopt what under which constraints") and set a hard, measurable Locke–Latham target treated as feasible until proven impossible.
+3. **Partition every workflow upfront into four explicit buckets:**
+   - **Bucket 1 (Deterministic code — never LLM):** arithmetic, date math, schema validation, deduplication, banned-literal checks, privacy/leak scans, git/file guards. Models miscount and treat dates as strings, so compute these deterministically.
+   - **Bucket 2 (Bounded judgment & selection):** atomic rubric checks (`yes/no`, fixed `choice`, ordered `score`) with one judgment per question, observable criteria, standalone levels, a mandatory `"uncertain"` / `"other"` exit, and semantic version tags (`<name>@1.0.0`) tested against a labeled golden set.
+   - **Bucket 3 (Frontier LLM / Vision — only after B1 and B2):** open-ended drafting, code synthesis, free-text extraction, simulation, and adversarial red-teaming on items that clear Bucket 1 and either pass or escalate out of Bucket 2.
+   - **Bucket 4 (Human-only irreversible):** merges to `main`, production deploys, external sends/publishes, payments, deleting records, changing permissions, or overwriting shared team docs. Agents prepare drafts and proposals only.
+
+## Step 1: Kickoff Brief (Altitude, Depth, Range)
+
+Complete Sections 1–3 of [kickoff-rubric.md](../../templates/kickoff-rubric.md):
+
+1. **Depth — rawest material & real instruments.** Work from primary logs, raw CSVs, schemas, or specifications rather than pre-digested summaries, while obeying project privacy rules (no PII, no secrets, no restricted folders). Use real instruments (`python`, `openpyxl`, `recalc.py`, SQLite/DuckDB, test runners, build/dry-run checks) and ask what a top practitioner would check unasked. Mark missing inputs `[MISSING]`.
+2. **Outside Judge (never self-grade).** Define the exit gate upfront: exact Bucket 1 commands that exit non-zero on failure, paired with an independent Bucket 2 bounded rubric checked by a fresh reviewer or model that did not write the draft.
+3. **Range — interdisciplinary crew by method, not roleplay.** When a task spans distinct failure modes, fan out 2–4 parallel lenses defined by what each computes or refutes (Builder/Systems Analyst, Domain Practitioner, Adversarial Red Team, Editor/Operator).
+
+## Step 2: Adversarial Review Gate (`J1`–`J4`)
+
+Before handing work to the human owner, complete Section 4 of [kickoff-rubric.md](../../templates/kickoff-rubric.md) using raw outputs:
+
+| Check | Requirement | Action if not `PASS` |
+|---|---|---|
+| `J1` | All Bucket 1 checks (`check`, unit tests, privacy scan, `recalc`, guards) ran after the final edit and exited `0` | Fix or block release |
+| `J2` | Every metric, citation, and status traces to a raw source and as-of date | Mark `[CHECK]` or `[MISSING]` |
+| `J3` | An independent reviewer / red team attempted to refute each critical claim | Re-run review or downgrade claim |
+| `J4` | All `"UNCERTAIN"` items, missing inputs, and Bucket 4 approvals appear at the top of the handoff | Reorder handoff summary |
+
+## Step 3: Decision-Tape & Shadow-Mode Scaling
+
+When automating recurring Bucket 2 triage or rubric gates:
+
+- Log every automated judgment to an append-only decision tape: `(timestamp, pipeline, model_id, rubric_version, item_id, verdict, confidence, escalated, human_override, override_reason)` so human overrides grow the golden eval set automatically.
+- Run new gates in shadow mode for 1–2 weeks alongside the existing path and promote only confidence bands (`0.80`, `0.90`, `0.95`) that match human calls.
+- Keep general frontier models until a pipeline exceeds ~50 bounded decisions per week or hits measurable cost/latency limits with a verified golden set.
