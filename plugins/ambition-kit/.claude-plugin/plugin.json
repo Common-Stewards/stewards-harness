@@ -1,7 +1,7 @@
 {
   "name": "ambition-kit",
   "displayName": "Ambition Kit",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "license": "Apache-2.0",
   "description": "Project kickoff, Four-Bucket Decision Cascade allocation, Out-of-Distribution (OOD) constraint freeze, interdisciplinary specialist review, and Outside-Judge adversarial rubric templates.",
   "author": {

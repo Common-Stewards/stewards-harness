@@ -2,6 +2,10 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.5.1
+
+- **Upgraded `ambition-kit` (`0.5.1`, Apache-2.0) — optional EGM Stage 1–2 hook-in.** Added an optional Step 1 bullet in `kickoff-and-red-team` offering `/egm:egm-review <spec>`, `/egm:egm-drift-report <dir>`, or `/egm:egm-review-loop` (human-approved before running) on hosts with `egm` installed before implementing major specs or running architecture-convergence sweeps, while preserving `team-harness:review-change` + `J1`–`J5` as the universal Stage 3 merge gate across all models and teammates. Other plugins are unchanged.
+
 ## 0.5.0
 
 - **Upgraded `seo-geo` (`0.5.0`, MIT License) — new `prelaunch-qa` skill.** Added an adversarial 25-scenario staging QA skill (`plugins/seo-geo/skills/prelaunch-qa/SKILL.md` + `references/checklist-25.md`) featuring `static-site` vs. `dynamic-app`/`db-app` `N/A` routing, Playwright desktop (`1440x900`) and mobile (`390x844`) console/network/screenshot capture, Cloudflare D1 / SQLite staging export-and-restore drills, `MANUAL_CHECK` anti-bypass boundaries for bot/payment/SSO gates, clean delegation to `seo-audit` and `a11y-debugging`, and a strict Bucket 4 "fix nothing until approved" report gate.
