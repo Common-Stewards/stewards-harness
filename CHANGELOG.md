@@ -6,7 +6,7 @@ Every change to a skill, agent, hook, script or template updates the affected pl
 
 Minor skill addition to `team-harness` for opt-in local Ollama routing. Other plugins and guard hooks are unchanged.
 
-- **New `local-llm` skill (`plugins/team-harness/skills/local-llm/SKILL.md`).** Guides agents on when to delegate zero-egress private tasks, high-volume Bucket 2 classification/log distillation, or quota-crunch subtasks to local Ollama (`127.0.0.1:11434`), enforces ephemeral server startup/shutdown (never leaving inference servers running indefinitely) plus `keep_alive: 0` unloading and mutex serialization, and encodes laptop hardware guardrails (`num_gpu: 0` + thread cap + free-RAM preflight for large MoE/multimodal models) and deterministic post-model verification.
+- **New `local-llm` skill (`plugins/team-harness/skills/local-llm/SKILL.md`).** Guides agents on when to delegate zero-egress private tasks, high-volume Bucket 2 classification/log distillation, or quota-crunch subtasks to local Ollama (`127.0.0.1:11434`), gracefully accommodates teammates without local Ollama and mobile/web/cloud sessions (silent cloud fallback for standard tasks; fail-closed for zero-egress private data; never auto-installs Ollama or pulls models), enforces ephemeral server startup/shutdown (never leaving inference servers running indefinitely) plus `keep_alive: 0` unloading and mutex serialization, and encodes laptop hardware guardrails (`num_gpu: 0` + thread cap + free-RAM preflight for large MoE/multimodal models) and deterministic post-model verification.
 
 ## 0.3.1
 
