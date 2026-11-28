@@ -493,5 +493,67 @@ class GitHubWriteTests(unittest.TestCase):
             self.assertIsNone(run_shell(safe)[0], safe)
 
 
+class AssistantCliAndCredentialGuardTests(unittest.TestCase):
+    def test_x9_assistant_credential_dirs_and_redirects_denied(self):
+        for cmd in (
+            "rm -rf ~/.codex",
+            "rm -rf ~/.codex/auth.json",
+            "rm -rf ~/.grokbot",
+            "Remove-Item -Recurse -Force ~/.grokbot/local-tool-approvals.json",
+            "rm -rf ~/.gemini/config",
+            'echo "{}" > ~/.codex/auth.json',
+            'echo "model = \'x\'" >> ~/.codex/config.toml',
+            'Set-Content -Path ~/.grokbot/local-tool-approvals.json -Value "{}"',
+            "Out-File -FilePath ~/.codex/auth.json",
+            "cp fake.json ~/.codex/auth.json",
+            "Copy-Item fake.json -Destination ~/.grokbot/local-tool-approvals.json",
+            "python -c \"import subprocess; subprocess.run('codex login', shell=True)\"",
+            "python -c \"open('~/.codex/auth.json', 'w').write('{}')\"",
+            "node -e \"require('fs').writeFileSync('~/.grokbot/local-tool-approvals.json', '{}')\"",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+
+        # Read-only inspection of config files passes
+        for safe in (
+            "cat ~/.codex/config.toml",
+            "Get-Content ~/.codex/config.toml",
+            "python -c \"print(open('~/.codex/config.toml').read())\"",
+            'echo "never write to ~/.codex/auth.json"',
+        ):
+            self.assertIsNone(run_shell(safe)[0], safe)
+
+    def test_x9_assistant_login_and_unsafe_flags_denied_direct_and_wrapped(self):
+        for cmd in (
+            "codex login",
+            "codex.cmd login --with-api-key",
+            "codex logout",
+            "codex.cmd exec --dangerously-bypass-approvals-and-sandbox -C C:/repo -",
+            "codex exec --yolo 'fix bug'",
+            "codex.cmd exec --sandbox danger-full-access -C C:/repo -",
+            "codex exec --sandbox=danger-full-access 'test'",
+            "codex -s danger-full-access exec 'test'",
+            "codex --dangerously-bypass-hook-trust exec 'test'",
+            "codex --trust exec 'test'",
+            "grok --trust",
+            "claude -p --dangerously-skip-permissions 'run task'",
+            'bash -c "codex.cmd exec --yolo test"',
+            'pwsh -NoProfile -Command "codex login"',
+        ):
+            self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+
+        # Safe read-only / worktree-scoped assistant invocations and unrelated --trust tools pass
+        for safe in (
+            "codex.cmd --version",
+            "codex.cmd login status",
+            'echo "prompt" | codex.cmd exec --ephemeral --ignore-user-config --sandbox read-only -C C:/repo -o out.md -',
+            "codex.cmd exec --sandbox workspace-write -C C:/worktree -",
+            "claude plugin validate --strict .",
+            "claude -p --permission-mode plan 'audit'",
+            "dotnet dev-certs https --trust",
+            'rg "--dangerously-bypass-approvals-and-sandbox" docs/',
+        ):
+            self.assertIsNone(run_shell(safe)[0], safe)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -261,6 +261,16 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main("not json"), (0, ""))
         self.assertEqual(self.run_main(""), (0, ""))
 
+    def test_assistant_cli_bypass_flags_denied_via_hook(self):
+        code, out = self.run_main(
+            json.dumps({
+                "tool_name": "PowerShell",
+                "tool_input": {"command": "codex.cmd exec --dangerously-bypass-approvals-and-sandbox -"},
+            })
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
 
 if __name__ == "__main__":
     unittest.main()

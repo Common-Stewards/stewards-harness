@@ -8,11 +8,11 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 | Plugin | Version | License | What it provides |
 |---|---|---|---|
-| **`team-harness`** | `0.4.0` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action guard (`guard_actions.py` + `unwrap.py`). |
+| **`team-harness`** | `0.5.0` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
 | **`skill-shell-guard`** | `0.1.0` | Apache-2.0 | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
-| **`ambition-kit`** | `0.2.0` | Apache-2.0 | `kickoff-and-red-team` skill and `templates/kickoff-rubric.md` uniting Rieseberg Altitude/Depth/Outside Judge/Range with the Four-Bucket Decision Cascade, `J1`–`J4` gate, and decision-tape scaling. |
-| **`doc-deliverables`** | `0.2.0` | Apache-2.0 | Dedicated `docx`, `xlsx`, and `pdf` (`FORMS.md`, `REFERENCE.md`) authoring/QA skills adapted from `anthropics/skills` for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
-| **`seo-geo`** | `0.1.0` | MIT | Containerized `seo-audit` (`run-seomator.cmd`) plus 7 vendor-free SEO/GEO skills (`seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`, `seo-blog-images`, `proof-kb`) adapted for Astro, Markdown, and Cloudflare Workers. |
+| **`ambition-kit`** | `0.5.0` | Apache-2.0 | `kickoff-and-red-team` skill and `templates/kickoff-rubric.md` uniting Rieseberg Altitude/Depth/Outside Judge/Range with the Four-Bucket Decision Cascade, Out-of-Distribution (OOD) constraint freeze, `J1`–`J5` gate, and decision-tape scaling. |
+| **`doc-deliverables`** | `0.5.0` | Apache-2.0 | Dedicated `docx`, `xlsx`, `pdf` (`FORMS.md`, `REFERENCE.md`), and `writing-two-pass` (Diagnose -> Reconstruct with deterministic fact-preservation and edit-distance checks via `validate_prose.py`) authoring/QA skills adapted for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
+| **`seo-geo`** | `0.5.0` | MIT | Containerized `seo-audit` (`run-seomator.cmd`), 25-scenario adversarial `prelaunch-qa`, and 7 vendor-free SEO/GEO skills (`seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`, `seo-blog-images`, `proof-kb`) adapted for Astro, Markdown, and Cloudflare Workers. |
 
 ## Set up a project
 
@@ -62,6 +62,7 @@ python plugins/team-harness/scripts/test_unwrap.py
 python plugins/team-harness/scripts/test_check_skills.py
 python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
 python plugins/doc-deliverables/scripts/test_check_doc_deps.py
+python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py
 python scripts/test_check_public_safety.py
 python plugins/team-harness/scripts/check_skills.py .
 python scripts/check_public_safety.py .

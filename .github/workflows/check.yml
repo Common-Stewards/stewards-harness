@@ -22,6 +22,7 @@ jobs:
           python plugins/team-harness/scripts/test_check_skills.py
           python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
           python plugins/doc-deliverables/scripts/test_check_doc_deps.py
+          python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py
           python scripts/test_check_public_safety.py
       - name: Check skills, agents, anti-bypass rules, and leaks
         run: python plugins/team-harness/scripts/check_skills.py .

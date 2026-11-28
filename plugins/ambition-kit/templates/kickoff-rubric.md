@@ -9,6 +9,12 @@
   - **Bucket 3 (Frontier LLM / Vision — only after B1/B2):** `<synthesis, drafting, code gen, simulation, adversarial challenge>`
   - **Bucket 4 (Human-Only Irreversible):** `<merge to main, prod deploy, external send/publish, signed partner doc, payment>`
 
+## 1b. Distribution & Out-of-Distribution (OOD) Guardrail
+- **Domain classification:** `<In-Distribution (standard web/CLI/CRUD) | OOD (novel domain physics, hydrology, bespoke field/agroforestry schema, non-default regulatory math)>`
+- **Frozen non-default constraints (required if `OOD`):** `<units, CRS/projections, schema invariants, domain formulas that must not revert to generic defaults>`
+- **Exploration vs. implementation boundary (if `OOD`):** `<scratch spike / prototype artifact reviewed BEFORE production code begins>`
+- **Pre-implementation objective check (required if `OOD`):** `<unit test, golden reference dataset, or explicit rubric defined before implementation>`
+
 ## 2. Depth (Rawest Material, Professional Instruments & Outside Judge)
 1. **What would a top practitioner do here that wasn't asked for?** `<missing failure mode, holdout test, sensitivity/a11y/SEO check>`
 2. **Rawest permitted source material:** `<primary logs, raw CSVs, GIS/DEM rasters, RFP XML — NOT pre-digested summaries; mark gaps [MISSING]>`
@@ -31,5 +37,6 @@ Pick 2–4 lenses driven by the job's verbs (state what each computes/verifies, 
 | `J2` | Is every number, citation, and status traced to a raw source + as-of date? | | |
 | `J3` | Did an independent reviewer / Red Team (not the author) attempt to refute each critical claim? | | |
 | `J4` | Are all `"UNCERTAIN"` items, missing inputs, and Bucket 4 human approvals isolated at the top? | | |
+| `J5` | Was distribution classified (`In-Distribution` vs. `OOD`), with `OOD` constraints frozen and an objective check run before code? | | |
 
 **Decision-Tape Append:** `(timestamp, pipeline, model_id, rubric_version, item_id, verdict, confidence, escalated, human_override, override_reason)`

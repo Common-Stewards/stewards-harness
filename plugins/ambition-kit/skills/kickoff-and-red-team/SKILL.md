@@ -7,7 +7,7 @@ effort: high
 
 # Kickoff and Adversarial Review
 
-Frame every non-trivial project as a verifiable decision system rather than prose. Copy or fill [kickoff-rubric.md](../../templates/kickoff-rubric.md) before starting implementation, and run its adversarial review gate (`J1`–`J4`) before handing the result to the human owner.
+Frame every non-trivial project as a verifiable decision system rather than prose. Copy or fill [kickoff-rubric.md](../../templates/kickoff-rubric.md) before starting implementation, and run its adversarial review gate (`J1`–`J5`) before handing the result to the human owner.
 
 ## Core Principles
 
@@ -18,8 +18,12 @@ Frame every non-trivial project as a verifiable decision system rather than pros
    - **Bucket 2 (Bounded judgment & selection):** atomic rubric checks (`yes/no`, fixed `choice`, ordered `score`) with one judgment per question, observable criteria, standalone levels, a mandatory `"uncertain"` / `"other"` exit, and semantic version tags (`<name>@1.0.0`) tested against a labeled golden set.
    - **Bucket 3 (Frontier LLM / Vision — only after B1 and B2):** open-ended drafting, code synthesis, free-text extraction, simulation, and adversarial red-teaming on items that clear Bucket 1 and either pass or escalate out of Bucket 2.
    - **Bucket 4 (Human-only irreversible):** merges to `main`, production deploys, external sends/publishes, payments, deleting records, changing permissions, or overwriting shared team docs. Agents prepare drafts and proposals only.
+4. **Distribution Check (In-Distribution vs. Out-of-Distribution / OOD).** Before writing implementation code, classify whether the domain semantics, equations, data schemas, or regulatory rules are standard (`In-Distribution`) or novel/bespoke (`OOD` — for example watershed hydrology modeling, custom agroforestry schemas, or field-survey pipelines). When a task is `OOD`:
+   - Freeze non-default domain constraints explicitly in the brief (units, coordinate systems, invariants, edge cases) so models cannot silently fall back to training-distribution defaults.
+   - Separate open exploration/prototyping from production implementation (spike first, lock invariants, then implement).
+   - Define at least one objective Bucket 1 or Bucket 2 check (unit test, reference dataset, or explicit rubric) *before* writing production code.
 
-## Step 1: Kickoff Brief (Altitude, Depth, Range)
+## Step 1: Kickoff Brief (Altitude, OOD Gate, Depth, Range)
 
 Complete Sections 1–3 of [kickoff-rubric.md](../../templates/kickoff-rubric.md):
 
@@ -27,7 +31,7 @@ Complete Sections 1–3 of [kickoff-rubric.md](../../templates/kickoff-rubric.md
 2. **Outside Judge (never self-grade).** Define the exit gate upfront: exact Bucket 1 commands that exit non-zero on failure, paired with an independent Bucket 2 bounded rubric checked by a fresh reviewer or model that did not write the draft.
 3. **Range — interdisciplinary crew by method, not roleplay.** When a task spans distinct failure modes, fan out 2–4 parallel lenses defined by what each computes or refutes (Builder/Systems Analyst, Domain Practitioner, Adversarial Red Team, Editor/Operator).
 
-## Step 2: Adversarial Review Gate (`J1`–`J4`)
+## Step 2: Adversarial Review Gate (`J1`–`J5`)
 
 Before handing work to the human owner, complete Section 4 of [kickoff-rubric.md](../../templates/kickoff-rubric.md) using raw outputs:
 
@@ -37,6 +41,7 @@ Before handing work to the human owner, complete Section 4 of [kickoff-rubric.md
 | `J2` | Every metric, citation, and status traces to a raw source and as-of date | Mark `[CHECK]` or `[MISSING]` |
 | `J3` | An independent reviewer / red team attempted to refute each critical claim | Re-run review or downgrade claim |
 | `J4` | All `"UNCERTAIN"` items, missing inputs, and Bucket 4 approvals appear at the top of the handoff | Reorder handoff summary |
+| `J5` | Distribution classified (`In-Distribution` vs. `OOD`); if `OOD`, non-default constraints were frozen, exploration separated from implementation, and an objective check ran | Freeze constraints & add objective check |
 
 ## Step 3: Decision-Tape & Shadow-Mode Scaling
 

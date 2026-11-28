@@ -40,6 +40,7 @@ Copy this file to `.claude/harness.md` in the project and fill it in. The shared
 - **Lead chat:** `<name of the pinned lead chat for this project>`
 - **Claiming work:** `<how a chat marks a task as taken before starting, e.g. a "running" entry on the board>`
 - **Most workers at once:** `<a number per lead, e.g. 4; lower it if they share one machine>`
+- **Delegated assistants:** `<optional: which secondary CLIs or lanes are permitted here, e.g. read-only reviews only; adopters bring their own accounts>`
 
 ## Ownership
 

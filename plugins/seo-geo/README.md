@@ -13,6 +13,7 @@ Containerized SEOmator baseline auditing plus 7 curated, vendor-free SEO/GEO ski
 | Skill | Role |
 |---|---|
 | `seo-audit` | Run containerized `@seomator/seo-audit` via `run-seomator.cmd` (`--format llm`, `--cwv`, `--crawl`, `--mobile`, `--no-save`) |
+| `prelaunch-qa` | Adversarial 25-scenario staging QA pass (`static-site` vs. `app` `N/A` routing, Playwright desktop/mobile evidence, D1 backup-restore drill, "fix nothing until approved" gate) |
 | `seo-roast` | Fatal-first technical & AI-visibility teardown producing code fixes + `seo/roast-roadmap.md` |
 | `seo-title-optimization` | Title, H1, frontmatter, and `<920px` meta description rewrites with bulk diff tables |
 | `internal-linking` | Site-graph analysis (`internal-link-graph.mjs`), contextual body links, and `.astro`/`.tsx` callouts |

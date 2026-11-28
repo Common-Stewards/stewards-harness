@@ -10,5 +10,5 @@ Project kickoff and adversarial-review skill and template combining Rieseberg's 
 
 ## Contents
 
-- `skills/kickoff-and-red-team/SKILL.md` (`ambition-kit:kickoff-and-red-team`) — partitions workflows across Buckets 1–4 before implementation, enforces independent Outside Judge verification, gates deliverables with `J1`–`J4` before human sign-off, and documents decision-tape / shadow-mode scaling.
-- `templates/kickoff-rubric.md` — copyable kickoff brief, interdisciplinary specialist crew matrix, `J1`–`J4` adversarial review gate, and decision-tape log schema.
+- `skills/kickoff-and-red-team/SKILL.md` (`ambition-kit:kickoff-and-red-team`) — partitions workflows across Buckets 1–4 before implementation, enforces Out-of-Distribution (OOD) constraint freezing and pre-code objective checks, gates deliverables with `J1`–`J5` before human sign-off, and documents decision-tape / shadow-mode scaling.
+- `templates/kickoff-rubric.md` — copyable kickoff brief, Section `1b` OOD guardrail, interdisciplinary specialist crew matrix, `J1`–`J5` adversarial review gate, and decision-tape log schema.

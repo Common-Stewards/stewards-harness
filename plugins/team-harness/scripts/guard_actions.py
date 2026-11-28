@@ -590,6 +590,11 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
             pass
 
         try:
+            verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
+        except Exception:
+            pass
+
+        try:
             verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
         except Exception:
             pass
