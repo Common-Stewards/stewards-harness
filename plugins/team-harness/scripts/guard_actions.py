@@ -64,6 +64,35 @@ ASK_TOOLS = {
     "airtable": {"create_automation", "update_automation", "test_automation_webhook_trigger"},
     "notion": {"notion-calendar-create-events", "notion-calendar-update-events", "notion-calendar-cancel-events"},
 }
+# Tools that move money or wipe shared data, whatever server they come from (connector server names can
+# be opaque ids, so these match on the tool name alone).
+ASK_ANY_SERVER = {"create_refund", "create_payment_link", "batch_clear_values", "clear_values"}
+# SQL that can't be undone, in a connector's query tool (e.g. Cloudflare D1 `d1_database_query`).
+DESTRUCTIVE_SQL = re.compile(
+    r"\b(drop\s+(table|database|index|view|trigger|schema)\b|truncate\s+(table\s+)?\w|alter\s+table\s+\S+\s+drop\b)",
+    re.I,
+)
+SQL_TOOLS = {"d1_database_query"}
+
+
+def destructive_sql(text):
+    """True for DROP / TRUNCATE / ALTER ... DROP, or a DELETE with no WHERE clause."""
+    if DESTRUCTIVE_SQL.search(text):
+        return True
+    for stmt in text.split(";"):
+        if re.search(r"\bdelete\s+from\b", stmt, re.I) and not re.search(r"\bwhere\b", stmt, re.I):
+            return True
+    return False
+
+
+def _input_text(value):
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return " ".join(_input_text(v) for v in value.values())
+    if isinstance(value, list):
+        return " ".join(_input_text(v) for v in value)
+    return ""
 # Connectors that spend money. Every call that isn't a read is refused.
 SPEND = ("adspirer",)
 # Optional local-only orchestration MCP servers exempted from outward-send checks.
@@ -121,6 +150,11 @@ def mcp_decision(tool_name, tool_input):
     reason = (f"{label} reaches people outside this chat or can't be undone, so it needs a person's yes "
               "in this conversation. If nobody is watching this run, it stays blocked: put the step on the "
               "status board for the owner instead.")
+    if tool.lower() in ASK_ANY_SERVER:
+        return "ask", reason
+    if tool.lower() in SQL_TOOLS and destructive_sql(_input_text(tool_input)):
+        return "ask", (f"{label} runs SQL that drops or empties data and can't be undone, so it needs a "
+                       "person's yes in this conversation.")
     names = set(re.split(r"[-_]", tool.lower()))
     if verb(tool) in ASK_VERBS or names & ASK_ANYWHERE or tool in ASK_TOOLS.get(key, set()):
         return "ask", reason
@@ -169,10 +203,13 @@ def pushes_to_default(command, cwd, branch_of=current_branch):
     """True when `command` holds a git push that would update main or master of any repository."""
     folder = cwd
     for seg, next_op in unwrap.split_segments(command):
-        w = unwrap.strip_command_prefixes(unwrap.tokenize_cmd(seg))
+        raw = unwrap.tokenize_cmd(seg)
+        w = unwrap.strip_command_prefixes(raw)
         if not w:
             continue
         head = unwrap.basename_lower(w[0])
+        if head in ("git", "git.exe") and "push" in w[1:] and unwrap.ran_through_xargs(raw):
+            return True                                       # refspecs arrive on stdin; can't tell
         if head in ("cd", "pushd", "set-location", "sl") and len(w) > 1:
             target = to_windows(w[-1])
             folder = target if absolute(target) else os.path.join(folder, target)
@@ -234,6 +271,51 @@ def _check_production_segments(command):
     return None, ""
 
 
+_GH_WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_GH_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+_GH_PROTECTED_API = [
+    (re.compile(r"(^|/)branches/[^/\s]+/protection\b"), "changes branch protection"),
+    (re.compile(r"(^|/)rulesets\b"), "changes repository rulesets"),
+    (re.compile(r"(^|/)git/refs/heads/(main|master)\b"), "moves the default branch"),
+]
+
+
+def _check_github_writes(command):
+    """`gh pr merge --admin` and `gh api` writes that touch the default branch or its protection (X4)."""
+    for seg, next_op in unwrap.split_segments(command):
+        t = unwrap.strip_command_prefixes(unwrap.tokenize_cmd(seg))
+        if len(t) < 2 or unwrap.basename_lower(t[0]) not in ("gh", "gh.exe"):
+            continue
+        if t[1] == "pr" and len(t) > 2 and t[2] == "merge" and "--admin" in t[3:]:
+            return ("ask", "`gh pr merge --admin` skips the branch's required checks and reviews. It needs a "
+                           "person's yes in this conversation.")
+        if t[1] != "api":
+            continue
+        args = t[2:]
+        method = None
+        for k, a in enumerate(args):
+            if a in ("-X", "--method") and k + 1 < len(args):
+                method = args[k + 1].upper()
+            elif a.startswith("--method="):
+                method = a.split("=", 1)[1].upper()
+            elif a.startswith("-X") and len(a) > 2:
+                method = a[2:].upper()
+        if method is None and any(a in _GH_FIELD_FLAGS or a.split("=", 1)[0] in _GH_FIELD_FLAGS for a in args):
+            method = "POST"
+        if method not in _GH_WRITE_METHODS:
+            continue
+        endpoint = next((a for a in args if not a.startswith("-") and "/" in a), "")
+        for pattern, what in _GH_PROTECTED_API:
+            if pattern.search(endpoint):
+                return ("ask", f"This GitHub API call {what}, which skips review. It needs a person's yes in "
+                               "this conversation.")
+        if re.search(r"(^|/)contents/", endpoint) and any(
+                re.fullmatch(r"branch=(main|master)", a) for a in args):
+            return ("ask", "This GitHub API call writes a file straight to the default branch, which skips "
+                           "review. It needs a person's yes in this conversation.")
+    return None, ""
+
+
 _RANK = {None: 0, "ask": 1, "deny": 2}
 
 
@@ -248,11 +330,28 @@ def shell_decision(command, cwd, branch_of=current_branch, config=None):
 
     Strictest verdict wins: deny > ask > None. Wrapped commands get the exact same verdict
     as their direct equivalents.
+
+    The command is parsed twice: once keeping `$(...)` and backtick substitutions whole (and inspecting
+    their contents), once with the plain 0.3.0 parse. The stricter result wins, so the substitution-aware
+    parse can add verdicts but never remove one.
     """
     if not command:
         return None, ""
 
     cfg = config if config is not None else unwrap.load_guard_config(cwd)
+    previous = unwrap.SUBST_AWARE
+    try:
+        unwrap.SUBST_AWARE = True
+        verdict = _shell_decision_pass(command, cwd, branch_of, cfg)
+        if verdict[0] != "deny":
+            unwrap.SUBST_AWARE = False
+            verdict = _pick_stricter(verdict, _shell_decision_pass(command, cwd, branch_of, cfg))
+    finally:
+        unwrap.SUBST_AWARE = previous
+    return verdict
+
+
+def _shell_decision_pass(command, cwd, branch_of, cfg):
     verdict = (None, "")
 
     try:
@@ -295,6 +394,11 @@ def shell_decision(command, cwd, branch_of=current_branch, config=None):
 
         try:
             verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
+        except Exception:
+            pass
+
+        try:
+            verdict = _pick_stricter(verdict, _check_github_writes(cmd))
         except Exception:
             pass
 

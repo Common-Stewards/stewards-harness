@@ -8,7 +8,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 | Plugin | Version | What it provides |
 |---|---|---|
-| **`team-harness`** | `0.3.0` | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), read-only `reviewer` agent (`model: inherit`), and the Windows-hardened `PreToolUse` action guard (`guard_actions.py` + `unwrap.py`). |
+| **`team-harness`** | `0.3.1` | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), read-only `reviewer` agent (`model: inherit`), and the Windows-hardened `PreToolUse` action guard (`guard_actions.py` + `unwrap.py`). |
 | **`skill-shell-guard`** | `0.1.0` | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
 | **`ambition-kit`** | `0.1.0` | `kickoff-and-red-team` skill and reusable Four-Bucket Decision Cascade + Outside-Judge adversarial review rubric template. |
 | **`doc-deliverables`** | `0.1.0` | Progressive-disclosure `.docx`, `.xlsx`, and `.pdf` authoring/QA guides plus `check_doc_deps.py` environment checker. |
@@ -25,7 +25,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
          "source": {
            "source": "github",
            "repo": "Common-Stewards/stewards-harness",
-           "ref": "v0.3.0"
+           "ref": "v0.3.1"
          }
        }
      },

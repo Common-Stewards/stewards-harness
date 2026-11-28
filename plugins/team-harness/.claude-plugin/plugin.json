@@ -1,7 +1,7 @@
 {
   "name": "team-harness",
   "displayName": "Team Harness",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "Apache-2.0",
   "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills), a fresh-eyes reviewer agent, and a Windows-hardened PreToolUse action guard that unwraps shell wrappers and holds sends, deletes, default-branch pushes, gh auth switch, and production commands for a person's yes.",
   "author": {

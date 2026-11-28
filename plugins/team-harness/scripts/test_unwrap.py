@@ -88,7 +88,7 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             "rm -rf ~",
             "rm -rf ~/.ssh",
             "rm -rf ~/.claude",
-            "rm -rf ~/.claude-mt",
+            "rm -rf ~/.claude-work",
             'Remove-Item -Recurse -Force "C:\\"',
             'bash -c "rm -rf ~/.ssh"',
             "python -c \"import shutil; shutil.rmtree('~/.claude')\"",
@@ -187,6 +187,17 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
             "git stash",
             "git stash push",
             'bash -c "git switch feat/x"',
+            # 0.3.1 (X3): a slash doesn't make it a path, and these also rewrite the checked-out branch
+            "git checkout feat/x",
+            "git checkout fm/stewards-market-cutover",
+            "git checkout .claude/settings.json",
+            "git checkout -b feat/y -- .",
+            "git restore .",
+            "git restore --worktree -- .",
+            "git rebase origin/main",
+            "git merge origin/main",
+            "git pull --rebase",
+            "git pull -r origin main",
         ):
             self.assertEqual(run_shell(cmd, cwd="C:/repos/shared", config=cfg_primary)[0], "deny", cmd)
 
@@ -200,7 +211,10 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
             "git worktree add ../wt-feat -b feat/x origin/main",
             "git stash list",
             "git checkout -- .claude/settings.json",
-            "git checkout .claude/settings.json",
+            "git checkout HEAD~1 -- docs/readme.md",
+            "git checkout -q --theirs docs/data-map.md",
+            "git restore --staged notes.md",
+            "git pull --ff-only",
         ):
             self.assertIsNone(run_shell(cmd, cwd="C:/repos/shared", config=cfg_primary)[0], cmd)
 
@@ -259,6 +273,98 @@ class SharedCheckoutAndWorktreeTests(unittest.TestCase):
             wt.mkdir()
             (wt / ".git").write_text("gitdir: ../repo/.git/worktrees/wt\n", encoding="utf-8")
             self.assertTrue(unwrap._is_git_worktree(str(wt), cfg))
+
+
+class CommandSubstitutionAndCompoundTests(unittest.TestCase):
+    """0.3.1 (B4, F1 subset): substitutions, compound keywords and runners."""
+
+    def test_b4_unquoted_substitution_prefix_is_caught(self):
+        for cmd in (
+            "GH_TOKEN=$(gh auth token --user someone) git push origin main",
+            'GH_TOKEN="$(gh auth token --user someone)" git push origin main',
+            "GH_TOKEN=`gh auth token --user someone` git push origin main",
+            "GH_TOKEN=$(gh auth token | head -1) git push origin main",
+            "echo $(git push origin main)",
+            'echo "done: $(git push origin HEAD:main)"',
+            "x=$(true); git push origin main",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "ask", cmd)
+
+    def test_b4_feature_branch_push_with_token_passes(self):
+        for cmd in (
+            "GH_TOKEN=$(gh auth token --user someone) git push -u origin kb/topic",
+            'GH_TOKEN="$(gh auth token --user someone)" gh pr create --title t --body b',
+        ):
+            self.assertIsNone(run_shell(cmd)[0], cmd)
+
+    def test_substitution_inside_substitution_is_inspected(self):
+        self.assertEqual(run_shell("echo $(echo $(git push origin main))")[0], "ask")
+
+    def test_commit_message_heredoc_is_data(self):
+        # The usual commit idiom: the message is data even when it mentions a push, has an apostrophe or
+        # an unmatched ')'. (A bare `-F - <<'EOF'` body is still split per line: F6, v0.4.0.)
+        sub = "git commit -m \"$(cat <<'EOF'\nFix (B4): don't git push origin main\n1) note\nEOF\n)\""
+        self.assertIsNone(run_shell(sub)[0], sub)
+        # ...but a push chained after it is still seen
+        self.assertEqual(run_shell(sub + " && git push origin main")[0], "ask")
+
+    def test_unclosed_substitution_falls_back_to_plain_parse(self):
+        self.assertEqual(run_shell("echo $(oops; git push origin main")[0], "ask")
+
+    def test_compound_keywords_and_runners(self):
+        for cmd in (
+            "if true; then git push origin main; fi",
+            "for r in a; do git push origin main; done",
+            "{ git push origin main; }",
+            "(git push origin main)",
+            "( git push origin main )",
+            "! git push origin main",
+            "exec git push origin main",
+            "timeout 60 git push origin main",
+            "timeout -s KILL 5m git push origin main",
+            "nice -n 10 git push origin main",
+            "echo main | xargs git push origin",
+            "& { git push origin main }",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "ask", cmd)
+        self.assertEqual(run_shell("(rm -rf ~/.ssh)")[0], "deny")
+
+    def test_compound_forms_do_not_false_positive(self):
+        for cmd in (
+            "if [ -f x ]; then npm run build; fi",
+            "for f in *.md; do echo $f; done",
+            "timeout 60 npm test",
+            "(cd site && npm run build)",
+            "ls | xargs -n1 echo",
+        ):
+            self.assertIsNone(run_shell(cmd)[0], cmd)
+
+
+class GitHubWriteTests(unittest.TestCase):
+    """0.3.1 (X4): GitHub writes that skip review."""
+
+    def test_held(self):
+        for cmd in (
+            "gh pr merge 48 --squash --admin",
+            "gh api -X PUT repos/o/r/branches/main/protection --input p.json",
+            "gh api --method DELETE repos/o/r/branches/main/protection",
+            "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=abc",
+            "gh api repos/o/r/git/refs/heads/master -f sha=abc -F force=true",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -f branch=main",
+            "gh api -X POST repos/o/r/rulesets --input r.json",
+            'bash -c "gh pr merge 5 --admin --merge"',
+        ):
+            self.assertEqual(run_shell(cmd)[0], "ask", cmd)
+
+    def test_reads_and_normal_merges_pass(self):
+        for cmd in (
+            "gh pr merge 48 --squash",
+            "gh api repos/o/r/branches/main/protection",
+            "gh api repos/o/r/git/refs/heads/main",
+            "gh api -X POST repos/o/r/issues -f title=t",
+            "gh api -X PUT repos/o/r/contents/README.md -f message=m -f content=Zg== -f branch=feat/x",
+        ):
+            self.assertIsNone(run_shell(cmd)[0], cmd)
 
 
 if __name__ == "__main__":
