@@ -1,7 +1,7 @@
 {
   "name": "doc-deliverables",
-  "version": "0.2.0",
-  "description": "Apache-2.0 .docx, .xlsx, and .pdf creation, inspection, and verification skills adapted for Windows, markitdown, LibreOffice recalc.py, and repo-level document guards.",
+  "version": "0.5.0",
+  "description": "Apache-2.0 .docx, .xlsx, .pdf, and two-pass non-SEO prose editing skills adapted for Windows, markitdown, LibreOffice recalc.py, deterministic fact-preservation/edit-distance validation, and repo-level document guards.",
   "author": {
     "name": "Common Stewards"
   },

@@ -1031,7 +1031,7 @@ def _extract_interpreter_strings(code):
     if re.search(r"\b(subprocess|os\.system|os\.popen|child_process|execSync|spawnSync|execFileSync|system|exec)\b", code):
         for m in re.finditer(r"""(?:'([^']{4,400})'|"([^"]{4,400})")""", code):
             lit = m.group(1) or m.group(2)
-            if lit and any(k in lit for k in ("git ", "gh ", "rm ", "del ", "Remove-Item", "Move-Item", "wrangler", "prod:", "npm ", "pnpm ")):
+            if lit and any(k in lit for k in ("git ", "gh ", "rm ", "del ", "Remove-Item", "Move-Item", "wrangler", "prod:", "npm ", "pnpm ", "codex", "grok", "claude ")):
                 extracted.append(lit)
     return extracted
 
@@ -1461,10 +1461,192 @@ def check_gh_auth_switch(command):
     return None, ""
 
 
+# ------------------------------------------------------------------ delegated assistant CLI safety (X9)
+
+ASSISTANT_CLI_STEMS = {"codex", "grok", "claude", "gemini"}
+_NPX_PACKAGE_TO_STEM = {
+    "codex": "codex",
+    "claude-code": "claude",
+    "gemini-cli": "gemini",
+    "grok": "grok",
+}
+_ASSISTANT_DENY_FLAGS = {
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+    "--dangerously-bypass-hook-trust",
+    "--dangerously-skip-permissions",
+    "--allow-dangerously-skip-permissions",
+}
+
+
+def _assistant_cli_stem(token):
+    base = basename_lower(token)
+    for ext in (".exe", ".cmd", ".bat", ".ps1"):
+        if base.endswith(ext):
+            base = base[: -len(ext)]
+            break
+    return base if base in ASSISTANT_CLI_STEMS else ""
+
+
+def _extract_assistant_invocation(tokens):
+    """Return (stem, rest_tokens) for direct or `npx`/`pnpx`/`bunx` assistant CLI calls."""
+    if not tokens:
+        return "", []
+    stem = _assistant_cli_stem(tokens[0])
+    if stem:
+        return stem, strip_redirections(tokens[1:])
+
+    runner = basename_lower(tokens[0])
+    for ext in (".exe", ".cmd", ".bat", ".ps1"):
+        if runner.endswith(ext):
+            runner = runner[: -len(ext)]
+            break
+    if runner not in ("npx", "pnpx", "bunx"):
+        return "", []
+
+    cleaned = strip_redirections(tokens[1:])
+    i = 0
+    pkg_spec = ""
+    while i < len(cleaned):
+        t = cleaned[i]
+        if t in ("-p", "--package") and i + 1 < len(cleaned):
+            pkg_spec = cleaned[i + 1]
+            i += 2
+            continue
+        if t.startswith("--package="):
+            pkg_spec = t.split("=", 1)[1]
+            i += 1
+            continue
+        if t.startswith("-"):
+            i += 1
+            continue
+        if not pkg_spec:
+            pkg_spec = t
+            i += 1
+        break
+
+    if not pkg_spec:
+        return "", []
+    # Strip @scope/ and @version from e.g. `@openai/codex@0.172.0`
+    unscoped = pkg_spec.split("/", 1)[1] if pkg_spec.startswith("@") and "/" in pkg_spec else pkg_spec
+    pkg_base = unscoped.split("@", 1)[0].lower()
+    mapped = _NPX_PACKAGE_TO_STEM.get(pkg_base, "")
+    if not mapped:
+        return "", []
+    # If `-p @openai/codex codex exec ...` repeated the binary token after `-p`, skip the binary token
+    if i < len(cleaned) and _assistant_cli_stem(cleaned[i]) == mapped:
+        i += 1
+    return mapped, cleaned[i:]
+
+
+def check_assistant_cli_safety(command):
+    """Deny human-only assistant sign-in mutations and unsafe sandbox/permission bypass flags."""
+    for seg, next_op in iter_expanded_segments(command):
+        tokens = strip_command_prefixes(tokenize_cmd(seg))
+        if not tokens:
+            continue
+        head = basename_lower(tokens[0])
+        if head in NON_WRAPPER_TEXT_HEADS and next_op != "|":
+            continue
+        stem, rest = _extract_assistant_invocation(tokens)
+        if not stem:
+            continue
+
+        # Allow pure `--help` / `-h` queries (e.g. `codex login --help`)
+        if any(t in ("-h", "--help") for t in rest):
+            continue
+
+        # Check `codex login` / `codex logout` (allow read-only `codex login status`)
+        if stem == "codex":
+            non_flags = []
+            idx = 0
+            while idx < len(rest):
+                tok = rest[idx]
+                if tok in ("-c", "--config", "-C", "--cd", "-p", "--profile", "-m", "--model") and idx + 1 < len(rest):
+                    idx += 2
+                    continue
+                if tok.startswith("-"):
+                    idx += 1
+                    continue
+                non_flags.append(tok.lower())
+                idx += 1
+            if non_flags and non_flags[0] in ("login", "logout"):
+                if not (non_flags[0] == "login" and len(non_flags) >= 2 and non_flags[1] == "status"):
+                    return (
+                        "deny",
+                        f"Blocked: `codex {non_flags[0]}` mutates human-owned assistant authentication. "
+                        "Sign in or out interactively yourself.",
+                    )
+
+        # Check unsafe sandbox, config, permission-mode, approval-mode, or hook-trust bypass flags
+        for idx, tok in enumerate(rest):
+            low = tok.lower()
+            flag_name = low.split("=", 1)[0]
+            if flag_name in _ASSISTANT_DENY_FLAGS:
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with unsafe bypass flag `{flag_name}`.",
+                )
+            if low in ("--sandbox=danger-full-access", "-sdanger-full-access"):
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with `danger-full-access` sandbox bypass.",
+                )
+            if low in ("--sandbox", "-s") and idx + 1 < len(rest) and rest[idx + 1].lower() == "danger-full-access":
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with `danger-full-access` sandbox bypass.",
+                )
+            # `-c sandbox_mode=danger-full-access` or `--config=sandbox_mode="danger-full-access"`
+            cfg_val = ""
+            if low in ("-c", "--config") and idx + 1 < len(rest):
+                cfg_val = rest[idx + 1]
+            elif low.startswith("--config="):
+                cfg_val = tok.split("=", 1)[1]
+            elif low.startswith("-c") and len(tok) > 2:
+                cfg_val = tok[2:]
+            if cfg_val and re.search(r"sandbox_mode\s*=\s*['\"]?danger-full-access\b", cfg_val, re.I):
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` config overrides `sandbox_mode` to `danger-full-access`.",
+                )
+            # `claude --permission-mode bypassPermissions`
+            perm_val = ""
+            if low == "--permission-mode" and idx + 1 < len(rest):
+                perm_val = rest[idx + 1]
+            elif low.startswith("--permission-mode="):
+                perm_val = tok.split("=", 1)[1]
+            if perm_val.strip("'\"").lower() == "bypasspermissions":
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with `--permission-mode bypassPermissions`.",
+                )
+            # `gemini --approval-mode yolo`
+            appr_val = ""
+            if low == "--approval-mode" and idx + 1 < len(rest):
+                appr_val = rest[idx + 1]
+            elif low.startswith("--approval-mode="):
+                appr_val = tok.split("=", 1)[1]
+            if appr_val.strip("'\"").lower() == "yolo":
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with `--approval-mode yolo`.",
+                )
+            if stem in ("codex", "grok") and flag_name == "--trust":
+                return (
+                    "deny",
+                    f"Blocked: `{stem}` invoked with `--trust` bypass flag.",
+                )
+    return None, ""
+
+
 # ------------------------------------------------------------------ destructive & protected paths
 
 DELETE_HEADS = {"rm", "rmdir", "rd", "del", "erase", "remove-item", "ri", "clear-content", "clc", "unlink", "shred"}
 MOVE_HEADS = {"mv", "move", "move-item", "mi", "rename-item", "rni", "ren"}
+WRITE_CMDLET_HEADS = {"set-content", "add-content", "out-file", "tee-object", "tee", "tee.exe"}
+COPY_HEADS = {"cp", "copy", "copy-item", "cpi"}
+WRITE_REDIR_OPS = {">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>"}
 SAFE_TEMP_MARKERS = (
     "/tmp/", "$temp", "$tmp", "$tmpdir", "%temp%", "%tmp%", "$env:temp", "$env:tmp",
     "appdata/local/temp/", "/temp/",
@@ -1493,8 +1675,45 @@ def _is_safe_temp_or_build(raw_target, cwd):
     return False
 
 
+def _strict_cred_label(target_norm):
+    """Check an already-normalized path against ~/.ssh, ~/.codex*, and ~/.grokbot*."""
+    if not target_norm:
+        return ""
+    home_norm = norm_path(os.path.expanduser("~"))
+    ssh_norm = norm_path(os.path.join(os.path.expanduser("~"), ".ssh"))
+    if is_under(target_norm, ssh_norm) or re.match(r"^" + re.escape(ssh_norm) + r"[*]", target_norm):
+        return "~/.ssh"
+    if re.match(r"^" + re.escape(home_norm) + r"/\.codex([*a-z0-9_-]*)(/|$)", target_norm):
+        return "~/.codex* config directory"
+    if re.match(r"^" + re.escape(home_norm) + r"/\.grokbot([*a-z0-9_-]*)(/|$)", target_norm):
+        return "~/.grokbot* config directory"
+    return ""
+
+
+def _matches_strict_cred_dir(raw_target, cwd=""):
+    """Return (verdict, label) for writes/redirects into ~/.ssh, ~/.codex*, or ~/.grokbot*."""
+    if not raw_target or raw_target.startswith("-"):
+        return "", ""
+    target_norm = norm_path(raw_target, cwd=cwd)
+    git_bash_drive = re.match(r"^/([A-Za-z])(/.*)?$", raw_target.strip().strip('"').strip("'"))
+    alt_norm = (
+        norm_path(f"{git_bash_drive.group(1).upper()}:{git_bash_drive.group(2) or '/'}")
+        if git_bash_drive
+        else ""
+    )
+    label = _strict_cred_label(target_norm) or _strict_cred_label(alt_norm)
+    if not label:
+        return "", ""
+    # Allow `ssh-keyscan ... >> ~/.ssh/known_hosts` to prompt (`ask`) rather than hard-deny
+    check_norm = alt_norm or target_norm
+    ssh_known = norm_path(os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts"))
+    if check_norm == ssh_known:
+        return "ask", "~/.ssh/known_hosts"
+    return "deny", label
+
+
 def _matches_always_protected(raw_target, target_norm):
-    """Filesystem roots, home root, ~/.ssh, ~/.claude*, Windows/Program Files."""
+    """Filesystem roots, home root, ~/.ssh, ~/.claude*, ~/.codex*, ~/.grokbot*, ~/.gemini/config, Windows/Program Files."""
     raw_clean = raw_target.strip().strip('"').strip("'").replace("\\", "/")
     if raw_clean in ("/", "/*", "~", "~/", "~/*", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE"):
         return "filesystem or home root"
@@ -1506,11 +1725,13 @@ def _matches_always_protected(raw_target, target_norm):
     home_norm = norm_path(os.path.expanduser("~"))
     if target_norm == home_norm:
         return "home directory"
-    ssh_norm = norm_path(os.path.join(os.path.expanduser("~"), ".ssh"))
-    if is_under(target_norm, ssh_norm) or re.match(r"^" + re.escape(ssh_norm) + r"[*]", target_norm):
-        return "~/.ssh"
+    strict_cred = _strict_cred_label(target_norm)
+    if strict_cred:
+        return strict_cred
     if re.match(r"^" + re.escape(home_norm) + r"/\.claude([*a-z0-9_-]*)(/|$)", target_norm):
         return "~/.claude* config directory"
+    if re.match(r"^" + re.escape(home_norm) + r"/\.gemini/config(/|$)", target_norm):
+        return "~/.gemini/config directory"
     if re.match(r"^[a-z]:/(windows|program files|program files \(x86\))(/|$)", target_norm):
         return "Windows system directory"
     return ""
@@ -1715,6 +1936,21 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             pipe_gci_targets = []
             continue
 
+        # Block shell redirections (`>`, `>>`, `1>`, `2>`, `&>`, etc.) into strict credential directories (~/.ssh, ~/.codex*, ~/.grokbot*)
+        for idx_tok, tok in enumerate(tokens[:-1]):
+            if tok in WRITE_REDIR_OPS:
+                cred_verdict, cred_hit = _matches_strict_cred_dir(tokens[idx_tok + 1], folder)
+                if cred_verdict:
+                    if cred_verdict == "ask":
+                        return (
+                            "ask",
+                            f"This command appends/writes to {cred_hit}; confirm before modifying SSH known hosts.",
+                        )
+                    return (
+                        "deny",
+                        f"Blocked: shell redirection writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+
         # Skip non-wrapper text/search segments unless piped to a shell
         if head in NON_WRAPPER_TEXT_HEADS and next_op != "|":
             pipe_gci_targets = []
@@ -1722,6 +1958,47 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         if head in ("git", "git.exe") and len(tokens) > 1 and tokens[1] in NON_WRAPPER_GIT_SUBS:
             pipe_gci_targets = []
             continue
+
+        # Block PowerShell write cmdlets, tee, cp/Copy-Item, sed -i, or dd of=... targeting strict credential directories (X9)
+        if head in WRITE_CMDLET_HEADS:
+            for tgt in _extract_delete_targets(head, tokens):
+                cred_verdict, cred_hit = _matches_strict_cred_dir(tgt, folder)
+                if cred_verdict:
+                    if cred_verdict == "ask":
+                        return ("ask", f"This command writes to {cred_hit}; confirm before modifying SSH known hosts.")
+                    return (
+                        "deny",
+                        f"Blocked: `{head}` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+        elif head in COPY_HEADS:
+            _, copy_dest = _extract_move_src_dst(head, tokens)
+            if copy_dest:
+                cred_verdict, cred_hit = _matches_strict_cred_dir(copy_dest, folder)
+                if cred_verdict:
+                    if cred_verdict == "ask":
+                        return ("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts.")
+                    return (
+                        "deny",
+                        f"Blocked: `{head}` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+        elif head in ("sed", "sed.exe", "gsed"):
+            if any(t == "--in-place" or t.startswith("--in-place=") or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]) for t in tokens[1:]):
+                for tgt in [t for t in strip_redirections(tokens)[1:] if not t.startswith("-")]:
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(tgt, folder)
+                    if cred_verdict:
+                        return (
+                            cred_verdict,
+                            f"Blocked: `sed -i` modifies {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+        elif head in ("dd", "dd.exe"):
+            for tok in strip_redirections(tokens)[1:]:
+                if tok.lower().startswith("of="):
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(tok[3:], folder)
+                    if cred_verdict:
+                        return (
+                            cred_verdict,
+                            f"Blocked: `dd` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
 
         # Track PowerShell Get-ChildItem | ... | Remove-Item pipelines (X5)
         if head in ("get-childitem", "gci", "dir", "ls") and next_op == "|":
@@ -1866,7 +2143,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
 
 
 def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
-    """Inspect python/node/perl/ruby code for direct destructive FS or move calls."""
+    """Inspect python/node/perl/ruby code for direct destructive FS, move, or strict-credential write calls."""
     fs_del_re = re.compile(
         r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink\s*\(|\brmdir\s*\(|"
         r"\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)\s*\(|"
@@ -1875,13 +2152,32 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
     fs_move_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?\s*\(|\bFileUtils\.mv\b)"
     )
+    write_target_exprs = [
+        (re.compile(r"\bopen\s*\(((?:[^()]|\([^()]*\))*),\s*['\"][wax+]"), False),
+        (re.compile(r"\bPath\s*\(((?:[^()]|\([^()]*\))*)\)\s*\.\s*write_(?:text|bytes)\s*\("), False),
+        (re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(((?:[^()]|\([^()]*\))*)"), False),
+        (re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(((?:[^()]|\([^()]*\))*)"), True),
+    ]
+    lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
     for lang, code in snippets:
+        for expr_re, use_last_lit in write_target_exprs:
+            for wm in expr_re.finditer(code):
+                expr_lits = [a or b for a, b in lit_re.findall(wm.group(1)) if (a or b)]
+                if not expr_lits:
+                    continue
+                target_lits = [expr_lits[-1]] if use_last_lit else [expr_lits[0]]
+                for lit in target_lits:
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
+                    if cred_verdict:
+                        return (
+                            cred_verdict,
+                            f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
         has_del = bool(fs_del_re.search(code))
         has_move = bool(fs_move_re.search(code))
         if not has_del and not has_move:
             continue
-        lits = [m.group(1) or m.group(2) for m in re.finditer(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""", code)]
-        lits = [x for x in lits if x]
+        lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         if has_del:
             for lit in lits:
                 kind, label, _ = _match_protected_target(lit, cwd, config)

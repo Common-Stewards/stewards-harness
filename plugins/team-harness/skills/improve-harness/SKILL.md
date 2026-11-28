@@ -22,6 +22,8 @@ In this order: an automated check, then a skill step, then a playbook or referen
 
 For each rule you keep, write its scope and its reason in the rule itself. A rule with an exception states the exception inside the rule ("ask before X unless the owner has already said Y"), because a separate line granting the exception is often not applied.
 
+When recurring mistakes come from duplicated code paths or drifted subsystem boundaries rather than missing prompt rules, propose a Maps-first convergence run using [arch-convergence-goal.md](../../templates/arch-convergence-goal.md) (Phase 0 maps + human review -> 1–3 isolated worktree batches that migrate callers, delete the old path, and add a CI anti-regression check).
+
 ## 3. Prune
 
 Propose deleting or rewriting:

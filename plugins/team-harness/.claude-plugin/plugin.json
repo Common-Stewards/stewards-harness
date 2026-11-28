@@ -1,9 +1,9 @@
 {
   "name": "team-harness",
   "displayName": "Team Harness",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "Apache-2.0",
-  "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm), a fresh-eyes reviewer agent, SessionStart Python/guard.json diagnostics, and a Windows-hardened PreToolUse action guard with P5 anti-bypass linting.",
+  "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm), architecture-convergence template, fresh-eyes reviewer agent, SessionStart Python/guard.json diagnostics, and Windows-hardened PreToolUse action guard with assistant CLI & credential protections.",
   "author": {
     "name": "Common Stewards"
   },

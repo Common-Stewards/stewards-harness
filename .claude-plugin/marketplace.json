@@ -5,13 +5,13 @@
     "name": "Common Stewards"
   },
   "metadata": {
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "plugins": [
     {
       "name": "team-harness",
       "source": "./plugins/team-harness",
-      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm), fresh-eyes reviewer agent, SessionStart environment diagnostics, and Windows-hardened PreToolUse action guard."
+      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm), architecture-convergence template, fresh-eyes reviewer agent, SessionStart diagnostics, and Windows-hardened PreToolUse action guard."
     },
     {
       "name": "skill-shell-guard",
@@ -21,17 +21,17 @@
     {
       "name": "ambition-kit",
       "source": "./plugins/ambition-kit",
-      "description": "Reusable project kickoff, Four-Bucket Decision Cascade allocation, and Outside-Judge adversarial review templates."
+      "description": "Reusable project kickoff, Four-Bucket Decision Cascade, Out-of-Distribution (OOD) constraint freeze, and Outside-Judge adversarial review templates."
     },
     {
       "name": "doc-deliverables",
       "source": "./plugins/doc-deliverables",
-      "description": "Apache-2.0 .docx, .xlsx, and .pdf creation, inspection, and verification skills adapted for Windows, markitdown, LibreOffice recalc.py, and repo-level document guards."
+      "description": "Apache-2.0 .docx, .xlsx, .pdf, and two-pass non-SEO prose editing skills with deterministic fact-preservation, edit-distance, and LibreOffice verification."
     },
     {
       "name": "seo-geo",
       "source": "./plugins/seo-geo",
-      "description": "Containerized SEOmator audit skill plus 7 curated, vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers."
+      "description": "Containerized SEOmator audit skill, 25-scenario adversarial pre-launch QA skill, and 7 vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers."
     }
   ]
 }
