@@ -41,35 +41,43 @@ MODE_CAPS = {
 URL_RE = re.compile(r"https?://[^\s)>\]\"']+")
 ISO_DATE_RE = re.compile(r"\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])\b")
 WRITTEN_DATE_RE = re.compile(
-    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"\b(?:"
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
     r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
-    r"\.?\s+\d{1,2},\s+(?:19|20)\d{2}\b"
+    r"\.?\s+\d{1,2},\s+(?:19|20)\d{2}"
+    r"|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?,?\s+(?:19|20)\d{2}"
+    r")\b"
 )
-# Grant, contract, agreement, parcel, and issue/PR identifiers mixing letters + digits or hyphenated codes
+# Grant, contract, agreement, parcel, quarter, and issue/PR identifiers mixing letters + digits or hyphenated codes
 REF_ID_RE = re.compile(
     r"\b(?:"
-    r"(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{2,}"
+    r"(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{1,}"
     r"|\d{2,4}-\d{2,6}(?:-\d{1,6})?"
     r"|(?:PR|Issue)\s*#\d+"
     r")\b"
 )
-# Currency, percentages, decimals, and comma-grouped or standalone figures
+# Currency, percentages, decimals, and comma-grouped or standalone figures (including single digits & hyphenated numbers)
 NUMBER_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:\$\s*)?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_.-])\$\d+(?:\.\d+)?[KMBkmb]?(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_-])\d+(?:\.\d+)?%(?![A-Za-z0-9_-])"
     r"|(?<![A-Za-z0-9_.-])\d+\.\d+(?![A-Za-z0-9_.-])"
-    r"|(?<![A-Za-z0-9_#/.-])\b\d{2,}\b(?![A-Za-z0-9_/-])"
+    r"|(?<![A-Za-z0-9_#/.])\d+(?![0-9])"
 )
-# Multi-word capitalized proper names (excluding leading sentence determiners/pronouns/prepositions)
+# Multi-word capitalized proper names on a single line (excluding leading sentence determiners/adverbs)
 _PROPER_SKIP_FIRST = (
     r"(?:The|Our|Your|Their|His|Her|Its|This|These|That|Those|Each|Every|Many|Most|Some|All|Both|"
     r"Several|Other|Such|When|While|Where|After|Before|During|Under|Over|Since|Until|From|Into|"
-    r"With|Without|Through|Across|Along|Between|Within|Despite|Following|However|Therefore)\b"
+    r"With|Without|Through|Across|Along|Between|Within|Despite|Following|However|Therefore|"
+    r"Yesterday|Today|Tomorrow|First|Second|Third|Finally|Meanwhile|Earlier|Later|Recently|"
+    r"Currently|Previously|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|"
+    r"January|February|March|April|June|July|August|September|October|November|December)\b"
 )
 PROPER_SPAN_RE = re.compile(
-    r"\b(?!" + _PROPER_SKIP_FIRST + r"\s)[A-Z][a-z]{2,}"
-    r"(?:\s+(?:of|for|and|the|in|on)\s+[A-Z][a-z]{2,}|\s+[A-Z][a-z]{2,})+\b"
+    r"\b(?!" + _PROPER_SKIP_FIRST + r"[ \t])[A-Z][a-z]{2,}"
+    r"(?:[ \t]+(?:of|for|and|the|in|on)[ \t]+[A-Z][a-z]{2,}|[ \t]+[A-Z][a-z]{2,})+\b"
 )
 ACRONYM_IGNORE = {"PASS", "FAIL", "WARN", "TODO", "NOTE", "INFO", "HTTP", "HTTPS", "JSON", "HTML", "UTF"}
 ACRONYM_RE = re.compile(r"\b[A-Z]{3,8}\b")
@@ -144,6 +152,7 @@ def extract_facts(text):
     """Extract deterministic fact tokens -> Counter[canonical_token]."""
     clean = _strip_code_fences_only(text)
     clean = re.sub(r"\[NEEDS FACT:[^\]]*\]", "", clean, flags=re.I)
+    clean = re.sub(r"(?m)^[ \t]*\d+\.[ \t]+", "", clean)
     counts = Counter()
     occupied = []
 
@@ -203,12 +212,23 @@ def compute_change_ratio(before_text, after_text):
     return round(1.0 - matcher.ratio(), 4)
 
 
-def _load_allowed_list(items):
+def _read_utf8_file(path_str, ap):
+    try:
+        return Path(path_str).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        ap.error(f"Cannot read `{path_str}` as UTF-8: {exc}")
+
+
+def _load_allowed_list(items, ap):
     out = []
     for raw in items or []:
         p = Path(raw)
-        if p.is_file():
-            for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            is_file = p.is_file()
+        except OSError:
+            is_file = False
+        if is_file:
+            for line in _read_utf8_file(raw, ap).splitlines():
                 s = line.strip()
                 if s and not s.startswith("#"):
                     out.append(s)
@@ -218,6 +238,12 @@ def _load_allowed_list(items):
 
 
 def main(argv=None):
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     ap = argparse.ArgumentParser(description="Validate two-pass prose edits deterministically.")
     ap.add_argument("--scan", help="Scan a single draft for slop and sentence-length metrics.")
     ap.add_argument("--before", help="Path to original text before Pass 2 reconstruction.")
@@ -229,13 +255,14 @@ def main(argv=None):
     ap.add_argument("--json", action="store_true", help="Print JSON summary.")
     args = ap.parse_args(argv)
 
+    if args.scan and (args.before or args.after):
+        ap.error("Specify either --scan <file> OR --before <orig> --after <rev>, not both.")
     if bool(args.before) != bool(args.after):
         ap.error("Pass both --before and --after, or use --scan <file>.")
     if not args.scan and not args.before:
         ap.error("Specify --scan <file> or --before <orig> --after <rev>.")
 
-    target_path = Path(args.scan if args.scan else args.after)
-    target_text = target_path.read_text(encoding="utf-8")
+    target_text = _read_utf8_file(args.scan if args.scan else args.after, ap)
     slop_hits = scan_slop(target_text)
     long_sents = scan_long_sentences(target_text, max_words=args.max_sentence_words)
 
@@ -247,10 +274,10 @@ def main(argv=None):
     }
 
     if args.before:
-        before_text = Path(args.before).read_text(encoding="utf-8")
+        before_text = _read_utf8_file(args.before, ap)
         cap = args.max_change_ratio if args.max_change_ratio is not None else MODE_CAPS[args.mode]
         ratio = compute_change_ratio(before_text, target_text)
-        allowed = _load_allowed_list(args.allow_fact_change)
+        allowed = _load_allowed_list(args.allow_fact_change, ap)
         missing_facts, added_facts = diff_facts(before_text, target_text, allowed_changes=allowed)
         edited_too_much = ratio > cap
         result.update({

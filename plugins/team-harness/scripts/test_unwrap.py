@@ -495,6 +495,18 @@ class GitHubWriteTests(unittest.TestCase):
 
 class AssistantCliAndCredentialGuardTests(unittest.TestCase):
     def test_x9_assistant_credential_dirs_and_redirects_denied(self):
+        home = str(Path.home())
+        proj = str(Path.home() / "proj")
+        # Relative paths from home or child directory must also be denied (Blocker 1 regression test)
+        for rel_cmd, cwd in (
+            ("rm -rf .ssh", home),
+            ("rm -rf .codex", home),
+            ("rm -rf .grokbot", home),
+            ("rm -rf ../.ssh", proj),
+            ("rm -rf ../.codex", proj),
+        ):
+            self.assertEqual(run_shell(rel_cmd, cwd=cwd)[0], "deny", f"{rel_cmd} @ {cwd}")
+
         for cmd in (
             "rm -rf ~/.codex",
             "rm -rf ~/.codex/auth.json",
@@ -502,22 +514,31 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "Remove-Item -Recurse -Force ~/.grokbot/local-tool-approvals.json",
             "rm -rf ~/.gemini/config",
             'echo "{}" > ~/.codex/auth.json',
+            'echo "err" 2> ~/.codex/auth.json',
             'echo "model = \'x\'" >> ~/.codex/config.toml',
+            'printf "{}" | tee ~/.codex/auth.json',
             'Set-Content -Path ~/.grokbot/local-tool-approvals.json -Value "{}"',
             "Out-File -FilePath ~/.codex/auth.json",
             "cp fake.json ~/.codex/auth.json",
             "Copy-Item fake.json -Destination ~/.grokbot/local-tool-approvals.json",
+            "sed -i 's/ask/allow/' ~/.grokbot/local-tool-approvals.json",
+            "dd if=/dev/zero of=~/.codex/auth.json count=1",
             "python -c \"import subprocess; subprocess.run('codex login', shell=True)\"",
             "python -c \"open('~/.codex/auth.json', 'w').write('{}')\"",
+            "python -c \"import os; open(os.path.expanduser('~/.codex/auth.json'), 'w').write('{}')\"",
             "node -e \"require('fs').writeFileSync('~/.grokbot/local-tool-approvals.json', '{}')\"",
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
 
-        # Read-only inspection of config files passes
+        # Appending to ~/.ssh/known_hosts prompts (`ask`) rather than hard-denying
+        self.assertEqual(run_shell("ssh-keyscan github.com >> ~/.ssh/known_hosts")[0], "ask")
+
+        # Read-only inspection (including reading ~/.codex and writing elsewhere) passes
         for safe in (
             "cat ~/.codex/config.toml",
             "Get-Content ~/.codex/config.toml",
             "python -c \"print(open('~/.codex/config.toml').read())\"",
+            "python -c \"d = open('~/.codex/config.toml').read(); open('/tmp/out.txt', 'w').write(d)\"",
             'echo "never write to ~/.codex/auth.json"',
         ):
             self.assertIsNone(run_shell(safe)[0], safe)
@@ -527,27 +548,38 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "codex login",
             "codex.cmd login --with-api-key",
             "codex logout",
+            "npx @openai/codex login",
+            "npx -y @openai/codex@0.172.0 exec --yolo 'test'",
             "codex.cmd exec --dangerously-bypass-approvals-and-sandbox -C C:/repo -",
             "codex exec --yolo 'fix bug'",
             "codex.cmd exec --sandbox danger-full-access -C C:/repo -",
             "codex exec --sandbox=danger-full-access 'test'",
             "codex -s danger-full-access exec 'test'",
+            "codex exec -c sandbox_mode=danger-full-access 'test'",
+            'codex exec --config=sandbox_mode="danger-full-access" "test"',
             "codex --dangerously-bypass-hook-trust exec 'test'",
             "codex --trust exec 'test'",
             "grok --trust",
             "claude -p --dangerously-skip-permissions 'run task'",
+            "claude -p --allow-dangerously-skip-permissions 'run task'",
+            "claude -p --permission-mode bypassPermissions 'run task'",
+            "claude -p --permission-mode=bypassPermissions 'run task'",
+            "gemini --approval-mode yolo -p 'run task'",
+            "gemini --approval-mode=yolo -p 'run task'",
             'bash -c "codex.cmd exec --yolo test"',
             'pwsh -NoProfile -Command "codex login"',
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
 
-        # Safe read-only / worktree-scoped assistant invocations and unrelated --trust tools pass
+        # Safe read-only / worktree-scoped assistant invocations, --help, and unrelated --trust tools pass
         for safe in (
             "codex.cmd --version",
             "codex.cmd login status",
+            "codex login --help",
             'echo "prompt" | codex.cmd exec --ephemeral --ignore-user-config --sandbox read-only -C C:/repo -o out.md -',
             "codex.cmd exec --sandbox workspace-write -C C:/worktree -",
             "claude plugin validate --strict .",
+            "npx -y @anthropic-ai/claude-code@2.1.332 plugin validate --strict .",
             "claude -p --permission-mode plan 'audit'",
             "dotnet dev-certs https --trust",
             'rg "--dangerously-bypass-approvals-and-sandbox" docs/',

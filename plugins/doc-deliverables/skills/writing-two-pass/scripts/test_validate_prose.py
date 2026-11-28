@@ -106,5 +106,50 @@ class FactPreservationAndEditCapTests(unittest.TestCase):
             )
 
 
+    def test_single_digits_hyphenated_counts_quarters_and_day_first_dates(self):
+        before = (
+            "## Project Background\n"
+            "Summary text covers 4 culverts on a 12-month schedule across a 42-acre zone (3x baseline) "
+            "starting 30 September 2026 in Q3. Yesterday Valley Resource Council filed the map."
+        )
+        # Reordering "Yesterday" must NOT flag "Yesterday Valley Resource Council" as missing
+        reordered = (
+            "## Project Background\n"
+            "Summary text covers 4 culverts on a 12-month schedule across a 42-acre zone (3x baseline) "
+            "starting 30 September 2026 in Q3. Valley Resource Council filed the map yesterday."
+        )
+        self.assertEqual(vp.diff_facts(before, reordered), ([], []))
+
+        # Mutating single digits, hyphenated numbers, multipliers, day-first dates, and Q3 -> Q4 must all fail
+        mutated = (
+            "## Project Background\n"
+            "Summary text covers 5 culverts on an 18-month schedule across a 52-acre zone (5x baseline) "
+            "starting 15 October 2026 in Q4. Valley Resource Council filed the map."
+        )
+        missing, added = vp.diff_facts(before, mutated)
+        for expected_missing in ("4", "12", "42", "3", "30 September 2026", "Q3"):
+            self.assertIn(expected_missing, missing)
+        for expected_added in ("5", "18", "52", "15 October 2026", "Q4"):
+            self.assertIn(expected_added, added)
+
+    def test_utf8_bom_frontmatter_and_cli_error_codes(self):
+        with tempfile.TemporaryDirectory() as td:
+            bom_doc = Path(td, "bom.md")
+            # UTF-8 BOM + YAML frontmatter containing slop word `landscape` + Unicode arrow `→` in body
+            bom_doc.write_bytes(
+                "\ufeff---\ntitle: Pivotal Landscape Notes\n---\n Crew cleared 4 roads → zero delays.\n".encode("utf-8")
+            )
+            self.assertEqual(vp.main(["--scan", str(bom_doc)]), 0)
+
+            # Missing file and conflicting flags exit with argparse code 2 (not validation FAIL code 1)
+            with self.assertRaises(SystemExit) as missing_exc:
+                vp.main(["--scan", str(Path(td, "does-not-exist.md"))])
+            self.assertEqual(missing_exc.exception.code, 2)
+
+            with self.assertRaises(SystemExit) as both_exc:
+                vp.main(["--scan", str(bom_doc), "--before", str(bom_doc), "--after", str(bom_doc)])
+            self.assertEqual(both_exc.exception.code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

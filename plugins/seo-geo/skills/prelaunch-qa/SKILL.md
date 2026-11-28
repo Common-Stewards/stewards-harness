@@ -47,7 +47,7 @@ Work through [checklist-25.md](references/checklist-25.md) using Playwright or b
 
 Before launch, prove backups actually restore:
 
-1. Export the **staging or local** database (for Cloudflare D1: `npx wrangler d1 export <DB_NAME> --env staging --output .tmp/qa-backup.sql`; for SQLite: `sqlite3 <staging.db> ".backup .tmp/qa-backup.db"`).
+1. Export the **staging or local** database (for remote Cloudflare D1 staging: `npx wrangler d1 export <DB_NAME> --remote --env staging --output .tmp/qa-backup.sql`; for SQLite: `sqlite3 <staging.db> ".backup .tmp/qa-backup.db"`).
 2. Restore the export into an **ephemeral local SQLite/D1 instance** (never overwrite staging or production).
 3. Run a deterministic parity check comparing table names, schema migrations, and row counts on core tables between source and restored copy, then clean up temporary files containing non-public test records.
 
