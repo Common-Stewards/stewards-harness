@@ -8,7 +8,7 @@
     {
       "name": "team-harness",
       "source": "./plugins/team-harness",
-      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills), fresh-eyes reviewer agent, and Windows-hardened PreToolUse action guard."
+      "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm), fresh-eyes reviewer agent, and Windows-hardened PreToolUse action guard."
     },
     {
       "name": "skill-shell-guard",
