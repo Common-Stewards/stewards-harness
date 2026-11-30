@@ -11,11 +11,11 @@ Each project has one lead chat. The owner steers leads; leads steer workers. Rea
 
 ## A check-in
 
-1. **Look.** List open pull requests, worktrees and the sessions this lead started. Read the status board. Do not redo work an open pull request already covers.
+1. **Look.** List open pull requests, worktrees and the sessions this lead started. Read the status board. When `~/.ai-control-hub/.hub-secrets.json` exists on the machine, also run `conductor hub cards` (adding `--lane <id>` when scoped) to inspect queued, soft-held and frozen Hub cards alongside the board. Do not redo work an open pull request already covers, and never touch any card or feature topic marked `frozen` (`conductor hub cards --frozen`) until the owner unfreezes it.
 2. **Finish what is finished.** Run the `team-harness:triage-prs` skill on pull requests that are waiting.
 3. **Unblock.** For a worker that asked a question, answer it if the project's rules settle it. Otherwise put the question on the board for the owner, with your recommendation.
 4. **Start what is next.** Claim each task on the status board before starting it: one entry naming the task, its files and the worker. If another chat's entry or open pull request already covers those files, do not start; route the point to that chat. Then give the task its own session and worktree, one task per branch. Two sessions never write the same files. Keep running workers, sessions and subagents together, at or under the profile's "Most workers at once" (4 when the profile gives none), and queue the rest on the board: workers share one machine's memory and disk.
-5. **Report.** Update the board, then give the owner one message: what merged, what is running, and the decisions only they can make, each as a question with its options.
+5. **Report.** Update the board (and any matching Hub card notes via `conductor hub note <card-id> "<summary>"` when `~/.ai-control-hub/.hub-secrets.json` exists), then give the owner one message: what merged, what is running, and the decisions only they can make, each as a question with its options.
 
 ## Briefing a worker
 

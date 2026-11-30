@@ -15,7 +15,7 @@ Read the project profile at `.claude/harness.md` first. It names the check comma
 4. **Check.** Run the profile's check and test commands. Fix every failure. Report warnings to the person.
 5. **Review.** For anything larger than a small fix, run the `team-harness:reviewer` agent on the branch and resolve its blockers. A reviewer that did not write the change catches what its author misses.
 6. **Commit and push.** Run the profile's account check. Stage only the files this task changed, by name, because the working folder may hold other chats' edits. Commit, then push the branch.
-7. **Pull request.** Open it with a summary, the change note, the check results and review steps. Say which merge-policy group it falls in: may merge after review, or waits for the owner.
+7. **Pull request.** Open it with a summary, the change note, the check results and review steps. Say which merge-policy group it falls in: may merge after review, or waits for the owner. When `~/.ai-control-hub/.hub-secrets.json` exists and the task has a matching `conductor hub` card id, record the pull request link and check summary on the card with `conductor hub note <card-id> "<PR URL and check summary>"`.
 
 Report the pull request link, what you verified, and anything the person must check by hand.
 
