@@ -2,6 +2,10 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.5.2
+
+- **Upgraded `team-harness` (`0.5.2`, Apache-2.0) — optional AI Control Hub (`conductor hub`) skill bridge.** Updated `lead-project` (`SKILL.md` steps 1 and 5) and `wrap-up` (`SKILL.md` step 7) so that on workstations with an active local AI Control Hub (`~/.ai-control-hub/.hub-secrets.json`), `lead-project` inspects `conductor hub cards` alongside the status board while respecting hard-locked `frozen` topics (`conductor hub cards --frozen`), and `wrap-up` records opened pull request links and check summaries back to the matching card via `conductor hub note`. Other plugins and hooks are unchanged.
+
 ## 0.5.1
 
 - **Upgraded `ambition-kit` (`0.5.1`, Apache-2.0) — optional EGM Stage 1–2 hook-in.** Added an optional Step 1 bullet in `kickoff-and-red-team` offering `/egm:egm-review <spec>`, `/egm:egm-drift-report <dir>`, or `/egm:egm-review-loop` (human-approved before running) on hosts with `egm` installed before implementing major specs or running architecture-convergence sweeps, while preserving `team-harness:review-change` + `J1`–`J5` as the universal Stage 3 merge gate across all models and teammates. Other plugins are unchanged.
