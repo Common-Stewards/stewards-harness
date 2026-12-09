@@ -14,6 +14,7 @@ Use for a `/goal` or multi-shift run that consolidates duplicated implementation
 
 Read only, then stop for the owner's review before editing production code. A wrong map multiplies into every batch, and this is the cheapest point to correct it. Produce what the batch plan needs, computed from code (`rg`, bundler or AST output), not recalled:
 
+- the architecture around the target: entrypoints, runtime boundaries, build and deploy invariants, external interfaces
 - every caller of the target paths, and the state each one owns (stores, config, env vars, caches)
 - the duplicate implementations and how their behavior differs
 - dead paths and one-off workarounds found on the way

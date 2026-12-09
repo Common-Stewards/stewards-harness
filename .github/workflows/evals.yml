@@ -11,6 +11,9 @@ on:
 
 jobs:
   evals:
+    # Fork PRs get no secrets, and --scaffold runs the branch's bash with the key in the environment,
+    # so only same-repo branches and manual runs evaluate.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

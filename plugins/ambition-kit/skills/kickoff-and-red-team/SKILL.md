@@ -20,7 +20,7 @@ Split work across parallel subagents only when parts are independent and need di
 
 ## Before handoff
 
-Run the deterministic checks after the final edit. Then have someone who did not write the work try to refute its critical claims: the `team-harness:review-change` review where it is installed, or a fresh subagent. Trace every number, citation and status to a raw source with an as-of date, or mark it `[CHECK]`. Put uncertain items, missing inputs and the approvals the owner must give at the top of the handoff.
+Run the deterministic checks after the final edit; a failure is fixed or blocks the release. Then have someone who did not write the work try to refute its critical claims: the `team-harness:review-change` review where it is installed, or a fresh subagent. Trace every number, citation and status to a raw source with an as-of date, or mark it `[CHECK]`. Put uncertain items, missing inputs and the approvals the owner must give at the top of the handoff.
 
 If the host has `egm` installed and the work is a major spec or architecture sweep, you may offer `/egm:egm-review <spec>` or `/egm:egm-drift-report <dir>` as a fresh-eyes pass before implementation. Run it only after the owner agrees.
 
