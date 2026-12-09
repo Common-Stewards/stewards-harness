@@ -1,6 +1,6 @@
 {
   "name": "seo-geo",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Containerized SEOmator audit skill, 25-scenario adversarial prelaunch-qa skill, and 7 curated, vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers.",
   "author": {
     "name": "Common Stewards"

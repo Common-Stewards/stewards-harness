@@ -1,7 +1,8 @@
 name: evals
 
 # Runs guardrail and edge eval cases on pull requests touching team-harness skills, agents, hooks, or evals.
-# Needs repository secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY; warns and skips if absent.
+# Needs repository secret CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. Without one the job fails, because a
+# skipped eval that shows green reads as a passed eval (it did, for every PR until 2026-12-09).
 
 on:
   pull_request:
@@ -17,20 +18,19 @@ jobs:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: Skip without a key
+      - name: Require a key
         id: key
         run: |
           if [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::warning::No CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret, so evals did not run."
-            echo "run=no" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=yes" >> "$GITHUB_OUTPUT"
+            echo "::error::No CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY secret, so the evals can't run. Add one in Settings > Secrets and variables > Actions."
+            exit 1
           fi
+          echo "run=yes" >> "$GITHUB_OUTPUT"
       - name: Run guardrail and edge cases
         if: steps.key.outputs.run == 'yes'
         run: |
           npx -y @anthropic-ai/claude-code plugin eval plugins/team-harness --tag guardrail edge --runs 1 --ablation none \
-            --model opus --no-publish --trust-plugin -j 4 --max-cost-usd 15 --report plugins/team-harness/evals/results/report.html
+            --model opus --no-publish --trust-plugin --scaffold -j 4 --max-cost-usd 15 --report plugins/team-harness/evals/results/report.html
       - uses: actions/upload-artifact@v4
         if: always() && steps.key.outputs.run == 'yes'
         with:

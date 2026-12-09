@@ -1,9 +1,9 @@
 {
   "name": "ambition-kit",
   "displayName": "Ambition Kit",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "license": "Apache-2.0",
-  "description": "Project kickoff, Four-Bucket Decision Cascade allocation, Out-of-Distribution (OOD) constraint freeze, interdisciplinary specialist review, and Outside-Judge adversarial rubric templates.",
+  "description": "Project kickoff brief (real goal, measurable target, what is computed vs judged vs approved, unfamiliar-domain constraints) and one adversarial review before handoff, plus a decision-tape reference for automating recurring judgments.",
   "author": {
     "name": "Common Stewards"
   },

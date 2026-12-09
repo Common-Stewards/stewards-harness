@@ -26,7 +26,7 @@ Do not rewrite the draft yet. Inspect the input and produce a short diagnostic b
    ```bash
    python "${CLAUDE_PLUGIN_ROOT}/skills/writing-two-pass/scripts/validate_prose.py" --scan path/to/draft.md
    ```
-3. **Score against [rubric-8.md](references/rubric-8.md):** Evaluate `D1`–`D8` (`PASS` / `FAIL` / `UNCERTAIN`) and state the target edit mode:
+3. **Choose the edit mode,** using [rubric-8.md](references/rubric-8.md) for what to look for:
    - `polish` (word-level change ratio `<= 0.35`): tighten phrasing, cut slop, and fix transitions while keeping structure intact.
    - `reconstruct` (word-level change ratio `<= 0.60`): reorder paragraphs and sharpen openings while preserving every grounded fact and quote.
    - If a restructuring requires changing more than `60%` of words or updating numbers/dates, ask the human owner before Pass 2.
@@ -37,7 +37,7 @@ Do not rewrite the draft yet. Inspect the input and produce a short diagnostic b
 2. **Preserve protected spans:**
    - Keep verbatim quotations (`> ` blockquotes and `"..."` attributed quotes) word-for-word.
    - Keep every number (including single digits, hyphenated counts like `12-month`, and comma formatting like `1,000`), currency figure, percentage, date, URL, reference/grant/contract ID, and multi-word proper name exact unless the owner explicitly requested a factual correction. Check single-word proper names (such as surnames or cities) manually during review. Mark genuinely missing facts `[NEEDS FACT: description]` rather than guessing.
-3. **Run the deterministic Bucket 1 validator:**
+3. **Run the deterministic validator:**
    ```bash
    python "${CLAUDE_PLUGIN_ROOT}/skills/writing-two-pass/scripts/validate_prose.py" \
      --before path/to/original.md \

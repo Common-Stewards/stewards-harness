@@ -8,7 +8,7 @@ effort: high
 
 # Domain Migration and Zero-Loss Redirects
 
-Move a site to new URLs without losing organic rankings, backlinks, or AI-search recognition. Produce a verified 1-to-1 redirect config, a passing [verify-redirects.sh](scripts/verify-redirects.sh) check, canonical/sitemap/schema updates, and outreach drafts on disk. Human approval (Bucket 4) is required before changing live DNS, submitting Search Console Change of Address, or sending outreach emails.
+Move a site to new URLs without losing organic rankings, backlinks, or AI-search recognition. Produce a verified 1-to-1 redirect config, a passing [verify-redirects.sh](scripts/verify-redirects.sh) check, canonical/sitemap/schema updates, and outreach drafts on disk. Human approval is required before changing live DNS, submitting Search Console Change of Address, or sending outreach emails.
 
 ## Fatal Mistakes to Prevent
 
@@ -75,11 +75,11 @@ bash scripts/verify-redirects.sh seo/redirect-map.csv
 2. **Base URL & canonicals:** update `site` (`astro.config.*`), `metadataBase` (`next.config.*`), or `baseURL` so canonicals, `og:url`, and `sitemap.xml` emit only the production origin (grep for stray `localhost` or old-host references).
 3. **Sitemaps:** new domain advertises only new URLs; keep old sitemap reachable on the legacy domain for 60 days to speed redirect discovery.
 4. **Entity continuity:** add `alternateName` to `Organization` JSON-LD and one concise history note on `/about` naming the prior brand/domain so search engines and LLMs connect existing citations.
-5. **Bucket 4 human cutover steps:** present the checklist for human execution (DNS switch, Search Console Change of Address, keeping legacy SSL/registration active).
+5. **Human cutover steps:** present the checklist for human execution (DNS switch, Search Console Change of Address, keeping legacy SSL/registration active).
 
 ## Step 4: Top-Backlink Update Drafts (`seo/backlink-transfer-emails.md`)
 
-For the top 30–50 active referring pages (`referring_domains >= 1`, organic traffic `> 0`), draft short (`< 90` word), page-specific update requests in `seo/backlink-transfer-emails.md` naming the exact old link and mapped replacement. Drafts stay unsent for human review (Bucket 4).
+For the top 30–50 active referring pages (`referring_domains >= 1`, organic traffic `> 0`), draft short (`< 90` word), page-specific update requests in `seo/backlink-transfer-emails.md` naming the exact old link and mapped replacement. Drafts stay unsent for human review.
 
 ## Do Not
 
