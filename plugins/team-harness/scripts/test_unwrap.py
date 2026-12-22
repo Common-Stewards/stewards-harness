@@ -839,6 +839,9 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "ruby -e \"File.write('~/.ssh/config', 'x')\"",
             "node -e \"fs.openSync('~/.ssh/config', 'w')\"",
             "node -e \"fs.promises.open('~/.ssh/config', 'w')\"",
+            "node -e \"require('fs').openSync('~/.ssh/config', 'w')\"",
+            "node -e \"require('fs').promises.open('~/.ssh/config', 'w')\"",
+            "node -e \"require('node:fs').open('~/.ssh/config', 'w', () => {})\"",
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
         self.assertEqual(
@@ -871,6 +874,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import os\nwith open(os.path.join('C:/secret', 'client', 'a.txt')) as f: print(f.read())\"",
             "python -c \"from pathlib import Path; p = Path('C:/secret') / 'client' / 'a.txt'; print(p.read_text())\"",
             "python -c \"root = 'C:/sec' + 'ret'; p = f'{root}/client/a.txt'; print(open(p).read())\"",
+            "python -c \"import os\nd = 'C:/secret'\nif False:\n d = 'C:/safe'\nprint(open(os.path.join(d, 'client', 'a.txt')).read())\"",
+            "cd C:/secret && python -c \"import os; print(open(os.path.join('client', 'a.txt')).read())\"",
             "node -e \"const path = require('path'); console.log(path.join('C:/secret', 'client', 'a.txt'))\"",
             "node -e \"const p = 'C:/sec' + 'ret/client/a.txt'; console.log(p)\"",
             "ruby -e \"puts File.join('C:/secret', 'client', 'a.txt')\"",
@@ -881,6 +886,11 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
                 "deny",
                 cmd,
             )
+        # String doubling must stay bounded and finish quickly without memory blowup
+        doubling = "s = 'a'\n" + "s = s + s\n" * 30 + "print(s)"
+        self.assertIsNone(
+            unwrap.check_no_access_in_shell([], [("python", doubling)], "C:/work/repo", cfg)[0]
+        )
 
     def test_python_39_syntax_compat(self):
         import ast
