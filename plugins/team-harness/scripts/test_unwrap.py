@@ -696,6 +696,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "node -e \"let p='tmp.txt'; p=require('path').normalize('C:/Windows/win.ini'); require('fs').unlinkSync(p)\"",
             "node -e \"const fs=require('fs'), path=require('path'); let dir='C:/Windows'; if(false) dir='staging'; const p=path.join(dir,'win.ini'); fs.unlinkSync(p)\"",
             "node -e \"const fs=require('fs'), path=require('path'); let dir='staging'; dir=path.normalize('C:/Windows'); const p=path.join(dir,'win.ini'); fs.unlinkSync(p)\"",
+            "node -e \"const files = {target: 'C:/Windows/win.ini'}; require('fs').unlinkSync(files['target'])\"",
             "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.write_text('{}')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",

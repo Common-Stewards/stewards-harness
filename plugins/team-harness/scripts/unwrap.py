@@ -2989,11 +2989,16 @@ def _is_writable_open_mode(call_args, lit_re, positional_index=1):
     return any(any(ch in lit for ch in "wax+") for lit in lits)
 
 
-def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
-    """Resolve one call argument expression to candidate target path strings.
+_PURE_PATH_JOIN_CALL_RE = re.compile(r"^\s*(?:(?:os\.)?path\.(?:join|resolve)|Path)\s*\(")
 
-    Returns exact pure literal or variable bindings when known; falls back to `all_lits`
-    when the expression cannot be resolved statically.
+
+def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
+    """Resolve one non-Python call argument expression to candidate target path strings.
+
+    Returns exact targets ONLY for pure string literals, unambiguously bound bare identifiers, or
+    pure `path.join`/`path.resolve`/`Path(...)` calls whose arguments are all statically resolved.
+    All other expressions (e.g. `files['target']`, `fn('k')`, concatenation) fall back conservatively
+    to `all_lits` so no protected literal in the snippet is ever suppressed.
     """
     if not arg_expr or not arg_expr.strip():
         return list(all_lits)
@@ -3006,37 +3011,22 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
         if ident in var_map:
             return list(var_map[ident])
         return list(all_lits)
-    resolved = [a or b for a, b in lit_re.findall(arg_expr) if (a or b)]
-    no_quotes = lit_re.sub(" ", arg_expr)
-    for tok_id in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", no_quotes):
-        if tok_id in var_map:
-            resolved.extend(var_map[tok_id])
-    # Join multi-component Path(...) or path.join/resolve(...) constructors inside argument expressions
-    for _, ctor_args in _iter_call_args(arg_expr, re.compile(r"(?:\bPath|\bjoin|\bresolve)\s*\(")):
-        comp_parts = []
-        for raw_c in _split_top_level_args(ctor_args):
-            c_vals = _resolve_call_arg_targets(raw_c, var_map, [], lit_re)
-            if len(c_vals) == 1:
-                comp_parts.append(c_vals[0])
-            else:
-                comp_parts = []
-                break
-        if len(comp_parts) >= 2:
-            resolved.append(_join_path_parts(comp_parts))
-    if "/" in no_quotes and len(resolved) >= 2:
-        # Also include joined path for expressions like `Path('.claude') / 'settings.json'` or `p / 'settings.json'`
-        slash_parts = []
-        for seg in arg_expr.split("/"):
-            s_lits = [a or b for a, b in lit_re.findall(seg) if (a or b)]
-            if s_lits:
-                slash_parts.extend(s_lits)
-            else:
-                s_id = seg.strip().strip("()")
-                if s_id in var_map and len(var_map[s_id]) == 1:
-                    slash_parts.append(var_map[s_id][0])
-        if len(slash_parts) >= 2:
-            resolved.append(_join_path_parts(slash_parts))
-    return resolved if resolved else list(all_lits)
+    stripped = arg_expr.strip()
+    m_join = _PURE_PATH_JOIN_CALL_RE.match(stripped)
+    if m_join:
+        calls = list(_iter_call_args(stripped, _PURE_PATH_JOIN_CALL_RE))
+        if calls and (stripped.find("(") + 1 + len(calls[0][1]) + 1) == len(stripped):
+            comp_parts = []
+            for raw_c in _split_top_level_args(calls[0][1]):
+                c_vals = _resolve_call_arg_targets(raw_c, var_map, [], lit_re)
+                if len(c_vals) == 1:
+                    comp_parts.append(c_vals[0])
+                else:
+                    comp_parts = []
+                    break
+            if comp_parts:
+                return [_join_path_parts(comp_parts)]
+    return list(all_lits)
 
 
 def _split_top_level_args(arg_str, backslash_escapes=True):
