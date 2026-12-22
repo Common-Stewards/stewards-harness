@@ -891,14 +891,36 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             unwrap.GuardConfig(),
         )
         self.assertIsNone(res_re[0])
-        # rg/grep --regexp and --file flags preserve the following search root
-        nap_cfg = unwrap.GuardConfig(no_access_paths=["c:/parent/secret"])
-        for rg_cmd in ("rg --regexp foo C:/parent", "rg --file pat.txt C:/parent", "grep -r --regexp foo C:/parent"):
+        # rg/grep --regexp, --file, attached -e/-f, and POSIX tree preserve search roots
+        nap_cfg = unwrap.GuardConfig(no_access_paths=["c:/parent/secret", "/srv/parent/secret"])
+        for rg_cmd, test_cwd in (
+            ("rg --regexp foo C:/parent", "C:/work/repo"),
+            ("rg --file pat.txt C:/parent", "C:/work/repo"),
+            ("rg -efoo C:/parent", "C:/work/repo"),
+            ("grep -r --regexp foo C:/parent", "C:/work/repo"),
+            ("grep -r -efoo C:/parent", "C:/work/repo"),
+            ("tree /srv/parent", "/work/repo"),
+        ):
             ac_rg, sn_rg, _ = unwrap.extract_wrapped_commands(rg_cmd)
             self.assertEqual(
-                unwrap.check_no_access_in_shell(ac_rg, sn_rg, "C:/work/repo", nap_cfg, raw_original_command=rg_cmd)[0],
+                unwrap.check_no_access_in_shell(ac_rg, sn_rg, test_cwd, nap_cfg, raw_original_command=rg_cmd)[0],
                 "deny",
                 rg_cmd,
+            )
+        # allowedLanes without laneRoots still enforces other-repo .claude/harness.md lanes in shell commands
+        with tempfile.TemporaryDirectory() as td:
+            other_repo = Path(td) / "other"
+            (other_repo / ".git").mkdir(parents=True)
+            (other_repo / ".claude").mkdir(parents=True)
+            (other_repo / ".claude" / "harness.md").write_text("- **Lane:** `org-b`\n", encoding="utf-8")
+            secret_file = other_repo / "notes.txt"
+            secret_file.write_text("hi", encoding="utf-8")
+            lane_only_cfg = unwrap.GuardConfig(lane_check_enabled=True, allowed_lanes=["org-a"])
+            shell_cmd = f'cat "{secret_file.as_posix()}"'
+            ac_ln, sn_ln, _ = unwrap.extract_wrapped_commands(shell_cmd)
+            self.assertEqual(
+                unwrap.check_no_access_in_shell(ac_ln, sn_ln, td, lane_only_cfg, raw_original_command=shell_cmd)[0],
+                "deny",
             )
         # Nested allowed lane inside disallowed parent must allow recursive search
         nested_cfg = unwrap.GuardConfig(

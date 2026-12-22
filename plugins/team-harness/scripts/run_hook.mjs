@@ -296,6 +296,10 @@ async function main() {
     process.exit(0);
   }
 
+  if (lastResult.stderr) {
+    process.stderr.write(lastResult.stderr);
+  }
+
   if (mode === "session-start") {
     if (lastResult.stdout) {
       process.stdout.write(lastResult.stdout);

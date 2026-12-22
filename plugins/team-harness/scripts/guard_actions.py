@@ -567,7 +567,7 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
     for fl in unwrap_flags:
         verdict = _pick_stricter(verdict, fl)
 
-    if cfg.no_access_paths or (cfg.lane_check_enabled and cfg.lane_roots):
+    if cfg.no_access_paths or cfg.lane_check_enabled:
         verdict = _pick_stricter(
             verdict,
             unwrap.check_no_access_in_shell(

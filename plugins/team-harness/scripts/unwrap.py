@@ -4505,7 +4505,7 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
     if head in ("find", "find.exe"):
         return [_trim_wildcard_search_root(p, folder) for p in _extract_find_paths(cleaned)]
     if head in ("tree", "tree.com", "tree.exe"):
-        pos = [a for a in args if not a.startswith(("-", "/"))]
+        pos = [a for a in args if not a.startswith("-") and not re.fullmatch(r"/[A-Za-z?]", a)]
         return [_trim_wildcard_search_root(p, folder) for p in (pos or [folder or "."])]
     if head in ("ls", "ls.exe"):
         is_rec = any(
@@ -4542,7 +4542,10 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
         if not is_rec:
             return []
         has_explicit_pat = any(
-            a in ("-e", "-f", "--regexp", "--file") or a.startswith(("--regexp=", "--file=")) for a in args
+            a in ("-e", "-f", "--regexp", "--file")
+            or a.startswith(("--regexp=", "--file=", "-e", "-f"))
+            or bool(re.match(r"^-[A-Za-z]*[ef]", a))
+            for a in args
         )
         pos = []
         i = 0
@@ -4588,7 +4591,10 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
             return [_trim_wildcard_search_root(p, folder) for p in (paths or [folder or "."])]
         # rg / ag / ack
         has_explicit_pat = any(
-            a in ("-e", "-f", "--regexp", "--file") or a.startswith(("--regexp=", "--file=")) for a in args
+            a in ("-e", "-f", "--regexp", "--file")
+            or a.startswith(("--regexp=", "--file=", "-e", "-f"))
+            or bool(re.match(r"^-[A-Za-z]*[ef]", a))
+            for a in args
         )
         is_files_mode = "--files" in args
         pos = []
@@ -4633,17 +4639,25 @@ def _check_shell_candidate_path(raw_cand, base_dir, config):
             "deny",
             f"Blocked (noAccessPaths): command target '{raw_cand}' resolves inside restricted path ({hit}).",
         )
-    if config.lane_check_enabled and config.lane_roots:
-        lanes = resolve_path_lanes(raw_cand, base_dir, config.lane_roots)
-        if len(lanes) > 1:
+    if config.lane_check_enabled:
+        if config.lane_roots:
+            lanes = resolve_path_lanes(raw_cand, base_dir, config.lane_roots)
+            if len(lanes) > 1:
+                return (
+                    "deny",
+                    f"Blocked (lane isolation): command target '{raw_cand}' crosses lanes {lanes}.",
+                )
+            if lanes and lanes[0] not in config.allowed_lanes:
+                return (
+                    "deny",
+                    f"Blocked (lane isolation): command target '{raw_cand}' resolves to lane '{lanes[0]}' "
+                    f"(allowedLanes={config.allowed_lanes}).",
+                )
+        other_lane = _read_other_repo_lane(raw_cand, base_dir, config.repo_root)
+        if other_lane and other_lane not in config.allowed_lanes:
             return (
                 "deny",
-                f"Blocked (lane isolation): command target '{raw_cand}' crosses lanes {lanes}.",
-            )
-        if lanes and lanes[0] not in config.allowed_lanes:
-            return (
-                "deny",
-                f"Blocked (lane isolation): command target '{raw_cand}' resolves to lane '{lanes[0]}' "
+                f"Blocked (lane isolation): command target '{raw_cand}' belongs to repo lane '{other_lane}' "
                 f"(allowedLanes={config.allowed_lanes}).",
             )
     return None, ""
@@ -4946,9 +4960,16 @@ def _extract_snippet_composed_paths(lang, code, cwd):
 
 
 def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_original_command=""):
-    """Check `noAccessPaths` (and disallowed `laneRoots`) across shell commands and inline code."""
-    if not config or (not config.no_access_paths and not (config.lane_check_enabled and config.lane_roots)):
+    """Check `noAccessPaths` (and disallowed `laneRoots` / repo lanes) across shell commands and inline code."""
+    if not config or (not config.no_access_paths and not config.lane_check_enabled):
         return None, ""
+
+    if config.lane_check_enabled and config.repo_lane and config.repo_lane not in config.allowed_lanes:
+        return (
+            "deny",
+            f"Blocked (lane isolation): current repo declares lane '{config.repo_lane}' "
+            f"(allowedLanes={config.allowed_lanes}).",
+        )
 
     if cwd:
         v_cwd = _check_shell_candidate_path(cwd, "", config)
