@@ -15,6 +15,7 @@ Copy this file to `.claude/harness.md` in the project and fill it in. The shared
 
 ## Git
 
+- **Lane:** `<optional lane id for multi-org workstations, e.g. org-a; omit on single-org setups>`
 - **Default branch:** `main`
 - **Branch prefix:** `<e.g. feat/ or kb/>`
 - **Account check before pushing:** `<a command and the output it must print, or "none">`

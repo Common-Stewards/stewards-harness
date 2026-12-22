@@ -4,17 +4,22 @@
 Claude Code runs this before every connector (MCP), Bash and PowerShell call in a project that enables the
 team-harness plugin (see `hooks/hooks.json`). It reads the hook's JSON on stdin and prints one decision:
 
-- **ask**: the call waits for a person to approve it in the chat. In a run nobody is watching (a scheduled
-  task, `claude -p`, an unattended worker) there is no one to ask, so Claude Code refuses the call. Used for
-  sending, posting, publishing, sharing, inviting, deleting, pushing to the default branch, production
-  deploys, making a repository public, `gh auth switch`, and wrapped forms of those commands.
-- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), destructive filesystem operations
-  on system roots or config-declared protected paths/volumes, undecodable `-EncodedCommand` / base64 `iex`,
-  and branch mutations inside an opted-in shared checkout (never inside a worktree).
-- nothing: the call goes ahead. Reads, drafts and ordinary edits are not slowed down.
+- **ask**: the call waits for a person to approve it in the chat. In a non-interactive run (`permission_mode`
+  outside `default`, `plan`, `auto`, `acceptEdits`, or empty), `ask` is upgraded to `deny`. Used for sending,
+  posting, publishing, sharing, inviting, deleting (including deletes on config-declared protected
+  paths/volumes), direct edits on repo-protected paths or repository execution/policy files, moves touching
+  Windows drive roots or `Windows`/`Program Files`, pushing to the default branch, production deploys, making
+  a repository public, `gh auth switch`, and wrapped forms of those commands.
+- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), deletes on always-protected
+  system/credential roots, moves/writes on credential, home, or POSIX roots, `noAccessPaths`, org lane
+  violations, undecodable `-EncodedCommand` / base64 `iex`, and branch mutations inside an opted-in shared
+  checkout (never inside a worktree).
+- nothing: the call goes ahead. Reads, drafts, moves/edits on protected volumes, and ordinary worktree edits
+  are not slowed down.
 
-Fails open on any unexpected bug in the guard itself, so a broken guard never locks out chats.
-Needs Python 3.9+ and no third-party packages.
+Fails closed (`deny`) when `STEWARDS_FAIL_CLOSED=1` or `guard.json` declares non-empty/malformed `noAccessPaths`, `allowedLanes`,
+or fails JSON parsing; otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in
+non-interactive modes) on mutating/MCP tools. Needs Python 3.9+ and no third-party packages.
 """
 import json
 import os
@@ -121,7 +126,7 @@ def is_read(tool):
     return verb(tool) in READ_VERBS
 
 
-def mcp_decision(tool_name, tool_input):
+def mcp_decision(tool_name, tool_input, config=None):
     """('ask' | 'deny' | None, reason) for one connector call."""
     parts = tool_name.split("__")
     if len(parts) < 3:
@@ -145,20 +150,24 @@ def mcp_decision(tool_name, tool_input):
                         "writes because there is no spend cap. Make the change in the ad platform yourself, or "
                         "ask the admin to allow it in the plugin's guard (scripts/guard_actions.py, SPEND).")
 
-    if tool in SAFE_TOOLS or f"{tool}@{key}" in SAFE_TOOLS:
-        return None, ""
     reason = (f"{label} reaches people outside this chat or can't be undone, so it needs a person's yes "
               "in this conversation. If nobody is watching this run, it stays blocked: put the step on the "
               "status board for the owner instead.")
-    if tool.lower() in ASK_ANY_SERVER:
+    tool_low = tool.lower()
+    if tool_low in ASK_ANY_SERVER:
         return "ask", reason
-    if tool.lower() in SQL_TOOLS and destructive_sql(_input_text(tool_input)):
+    if tool_low in SQL_TOOLS and destructive_sql(_input_text(tool_input)):
         return "ask", (f"{label} runs SQL that drops or empties data and can't be undone, so it needs a "
                        "person's yes in this conversation.")
-    names = set(re.split(r"[-_]", tool.lower()))
-    if verb(tool) in ASK_VERBS or names & ASK_ANYWHERE or tool in ASK_TOOLS.get(key, set()):
-        return "ask", reason
     if key in OUTWARD and not is_read(tool) and tool not in OUTWARD[key]:
+        return "ask", reason
+
+    user_safe = config.safe_mcp_tools if config and getattr(config, "safe_mcp_tools", None) else set()
+    if tool_low in SAFE_TOOLS or f"{tool_low}@{key}" in (SAFE_TOOLS | user_safe):
+        return None, ""
+
+    names = set(re.split(r"[-_]", tool_low))
+    if verb(tool) in ASK_VERBS or names & ASK_ANYWHERE or tool in ASK_TOOLS.get(key, set()):
         return "ask", reason
     return None, ""
 
@@ -206,8 +215,11 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
     """True when `command` holds a git push that would update main/master or configured protected branches."""
     protected_branches = PROTECTED | (set(config.protected_branches) if config else set())
     folder = cwd
+    git_env = {}
     for seg, next_op in unwrap.iter_expanded_segments(command):
         raw = unwrap.tokenize_cmd(seg)
+        if unwrap.update_git_env_state(seg, raw, git_env):
+            continue
         w = unwrap.strip_command_prefixes(raw)
         if not w:
             continue
@@ -218,7 +230,7 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
         if head in ("git", "git.exe") and "push" in w[1:] and unwrap.ran_through_xargs(raw):
             return True                                       # refspecs arrive on stdin; can't tell
         if head in ("cd", "pushd", "set-location", "sl") and len(w) > 1:
-            target = to_windows(w[-1])
+            target = to_windows(unwrap._expand_home_vars(unwrap._strip_flag_prefix(w[-1])))
             folder = target if absolute(target) else os.path.join(folder, target)
             continue
         if head in unwrap.NON_WRAPPER_TEXT_HEADS and next_op != "|":
@@ -226,16 +238,17 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
         if head not in ("git", "git.exe"):
             continue
 
-        # Parse global git options before subcommand (-C, -c alias.<x>=..., --git-dir, etc.)
-        where = folder
+        # Parse global git options before subcommand (-C, --git-dir, --work-tree, GIT_DIR=, -c alias.<x>=...)
+        where, _, _ = unwrap.resolve_git_Invocation_dirs(raw, w, folder, git_env=git_env)
         aliases = {}
         i = 1
         while i < len(w) and w[i].startswith("-"):
             opt = w[i]
             if opt == "-C" and i + 1 < len(w):
-                target = to_windows(w[i + 1])
-                where = target if absolute(target) else os.path.join(folder, target)
                 i += 2
+                continue
+            if opt.startswith("-C") and len(opt) > 2:
+                i += 1
                 continue
             if opt == "-c" and i + 1 < len(w):
                 kv = w[i + 1]
@@ -253,6 +266,9 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
                 continue
             if opt in ("--git-dir", "--work-tree", "--namespace", "--super-prefix") and i + 1 < len(w):
                 i += 2
+                continue
+            if opt.startswith(("--git-dir=", "--work-tree=")):
+                i += 1
                 continue
             i += 1
         if i >= len(w):
@@ -546,71 +562,60 @@ def shell_decision(command, cwd, branch_of=current_branch, config=None):
 def _shell_decision_pass(command, cwd, branch_of, cfg):
     verdict = (None, "")
 
-    try:
-        all_cmds, interp_snippets, unwrap_flags = unwrap.extract_wrapped_commands(command)
-    except Exception:
-        all_cmds, interp_snippets, unwrap_flags = [command], [], []
+    all_cmds, interp_snippets, unwrap_flags = unwrap.extract_wrapped_commands(command)
 
     for fl in unwrap_flags:
         verdict = _pick_stricter(verdict, fl)
 
+    if cfg.no_access_paths or cfg.lane_check_enabled:
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_no_access_in_shell(
+                all_cmds, interp_snippets, cwd, cfg, raw_original_command=command
+            ),
+        )
+        if verdict[0] == "deny":
+            return verdict
+
+    steering_branch_of = branch_of if branch_of is not current_branch else None
+
     if interp_snippets:
-        try:
-            verdict = _pick_stricter(
-                verdict,
-                unwrap.check_interpreter_snippets(interp_snippets, cwd, cfg, raw_original_command=command),
-            )
-        except Exception:
-            pass
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_interpreter_snippets(
+                interp_snippets,
+                cwd,
+                cfg,
+                raw_original_command=command,
+                branch_of=steering_branch_of,
+                all_cmds=all_cmds,
+            ),
+        )
 
     for cmd in all_cmds:
         if "git" in cmd or "$" in cmd:
-            try:
-                if pushes_to_default(cmd, cwd, branch_of=branch_of, config=cfg):
-                    verdict = _pick_stricter(
-                        verdict,
-                        (
-                            "ask",
-                            "This pushes straight to the default branch, which skips review and, in the site "
-                            "repos, deploys. It needs a person's yes in this conversation. Otherwise push "
-                            "your own branch and open a pull request.",
-                        ),
-                    )
-            except Exception:
-                pass
+            if pushes_to_default(cmd, cwd, branch_of=branch_of, config=cfg):
+                verdict = _pick_stricter(
+                    verdict,
+                    (
+                        "ask",
+                        "This pushes straight to the default branch, which skips review and, in the site "
+                        "repos, deploys. It needs a person's yes in this conversation. Otherwise push "
+                        "your own branch and open a pull request.",
+                    ),
+                )
 
-        try:
-            verdict = _pick_stricter(verdict, _check_production_segments(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(
-                verdict,
-                unwrap.check_destructive_and_protected(cmd, cwd, cfg, raw_original_command=command),
-            )
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_shared_checkout(cmd, cwd, cfg))
-        except Exception:
-            pass
+        verdict = _pick_stricter(verdict, _check_production_segments(cmd))
+        verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
+        verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
+        verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_destructive_and_protected(
+                cmd, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+            ),
+        )
+        verdict = _pick_stricter(verdict, unwrap.check_shared_checkout(cmd, cwd, cfg))
 
         if verdict[0] == "deny":
             break
@@ -618,33 +623,287 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
     return verdict
 
 
-# ---------------------------------------------------------------- hook entry point
+# ---------------------------------------------------------------- direct file tools & hook entry point
 
-def decide(event, branch_of=current_branch, config=None):
+STEERING_BASENAMES = {"claude.md", "agents.md", "gemini.md", ".mcp.json"}
+
+
+def _non_wildcard_prefix(glob_str):
+    """Delegate to `unwrap.non_wildcard_dir_prefix` (only narrows when a single positive glob targets a subdirectory)."""
+    return unwrap.non_wildcard_dir_prefix(glob_str)
+
+
+def extract_tool_search_roots(tool_name, tool_input, cwd):
+    """Return effective recursive search root directories for `Glob` and `Grep`."""
+    if tool_name not in ("Glob", "Grep") or not isinstance(tool_input, dict):
+        return []
+    base = (
+        tool_input.get("path").strip()
+        if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+        else (cwd or ".")
+    )
+    sub = ""
+    if tool_name == "Glob":
+        sub = _non_wildcard_prefix(tool_input.get("pattern"))
+    elif tool_name == "Grep":
+        sub = _non_wildcard_prefix(tool_input.get("glob"))
+    return [os.path.join(base, sub) if sub else base]
+
+
+def extract_tool_target_paths(tool_name, tool_input):
+    """Extract target file/directory path arguments across Claude Code read, search, and edit tools."""
+    if not isinstance(tool_input, dict):
+        return []
+    paths = []
+    for key in ("file_path", "notebook_path", "path"):
+        val = tool_input.get(key)
+        if isinstance(val, str) and val.strip():
+            paths.append(val.strip())
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                for key in ("file_path", "path"):
+                    val = item.get(key)
+                    if isinstance(val, str) and val.strip():
+                        paths.append(val.strip())
+    if tool_name == "Glob":
+        sub = _non_wildcard_prefix(tool_input.get("pattern"))
+        if sub:
+            base_dir = (
+                tool_input.get("path").strip()
+                if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+                else ""
+            )
+            paths.append(os.path.join(base_dir, sub) if base_dir else sub)
+    elif tool_name == "Grep":
+        sub = _non_wildcard_prefix(tool_input.get("glob"))
+        if sub:
+            base_dir = (
+                tool_input.get("path").strip()
+                if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+                else ""
+            )
+            paths.append(os.path.join(base_dir, sub) if base_dir else sub)
+    return paths
+
+
+READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS"}
+INTERACTIVE_PERMISSION_MODES = {"default", "plan", "auto", "acceptEdits", ""}
+
+
+def _is_active_claude_scratch_target(cands, config_dir=None):
+    return unwrap._is_active_claude_scratch_target(cands, config_dir=config_dir)
+
+
+def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None, branch_of=None):
+    """Enforce self-protection, repo_protected_paths `ask`, and segmented steering-file rules on direct file edits."""
+    targets = extract_tool_target_paths(tool_name, tool_input)
+    verdict = (None, "")
+
+    active_cdir = unwrap.norm_path(config_dir or unwrap.default_config_dir())
+    ssh_known = unwrap.norm_path(os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts"))
+    protected_branches = PROTECTED | (set(cfg.protected_branches) if cfg else set())
+
+    for raw_target in targets:
+        cands = unwrap.norm_real_paths(raw_target, cwd=cwd)
+        active_scratch = _is_active_claude_scratch_target(cands, config_dir=config_dir)
+        for cand in cands:
+            if not active_scratch:
+                if active_cdir and unwrap.is_under(cand, active_cdir):
+                    return "deny", f"Blocked: `{tool_name}` targets active CLAUDE_CONFIG_DIR ({active_cdir})."
+                if cand == ssh_known:
+                    verdict = _pick_stricter(
+                        verdict,
+                        ("ask", f"`{tool_name}` modifies ~/.ssh/known_hosts; confirm before modifying SSH known hosts."),
+                    )
+                else:
+                    sys_hit = unwrap._matches_always_protected(raw_target, cand)
+                    if sys_hit:
+                        return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
+            for nap in cfg.no_access_paths:
+                if unwrap._matches_nap_entry(cand, nap):
+                    return (
+                        "deny",
+                        f"Blocked (noAccessPaths): `{tool_name}` target '{raw_target}' resolves inside restricted path ({nap}).",
+                    )
+            for rp in cfg.repo_protected_paths:
+                if unwrap.is_under(cand, rp):
+                    verdict = _pick_stricter(
+                        verdict,
+                        ("ask", f"`{tool_name}` modifies repo-protected path ({rp}). Approve only if you asked for this edit."),
+                    )
+
+        if active_scratch:
+            continue
+
+        tier, area = unwrap.should_ask_steering_path(raw_target, cwd, cfg, branch_of=branch_of)
+        if tier == "always_ask":
+            verdict = _pick_stricter(
+                verdict,
+                (
+                    "ask",
+                    f"Editing `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes in this conversation.",
+                ),
+            )
+        elif tier == "branch_prose":
+            verdict = _pick_stricter(
+                verdict,
+                (
+                    "ask",
+                    f"Editing `{area}` on a protected or detached primary branch modifies agent instructions and needs a person's yes in this conversation.",
+                ),
+            )
+
+    return verdict
+
+
+def decide(event, branch_of=None, config=None):
     tool = event.get("tool_name") or ""
     tool_input = event.get("tool_input") or {}
-    if tool.startswith("mcp__"):
-        return mcp_decision(tool, tool_input)
-    if tool in ("Bash", "PowerShell"):
-        return shell_decision(
+    cwd = event.get("cwd") or os.getcwd()
+    cfg = config if config is not None else unwrap.load_guard_config(cwd)
+
+    if cfg.config_error:
+        return "deny", f"Blocked (fail-closed): {cfg.config_error}"
+
+    target_paths = extract_tool_target_paths(tool, tool_input)
+    search_roots = extract_tool_search_roots(tool, tool_input, cwd)
+    nap_decision, nap_reason = unwrap.check_no_access_paths(target_paths, cwd, cfg, search_roots=search_roots)
+    if nap_decision:
+        return nap_decision, nap_reason
+
+    if cfg.lane_check_enabled:
+        if not cfg.allowed_lanes:
+            return (
+                "deny",
+                "Blocked (lane isolation): default ~/.claude profile has allowedLanes=[]. "
+                "Launch Claude inside a project repo via Invoke-ClaudeLane.ps1 (cc).",
+            )
+        eff_lane, conflict = unwrap.resolve_effective_lane(cwd, target_paths, cfg)
+        if conflict:
+            return "deny", f"Blocked (lane isolation): {conflict}"
+        if not eff_lane or eff_lane not in cfg.allowed_lanes:
+            return (
+                "deny",
+                f"Blocked (lane isolation): effective lane '{eff_lane or 'unmapped'}' is not permitted "
+                f"under active CLAUDE_CONFIG_DIR (allowedLanes={cfg.allowed_lanes}). Launch via cc.",
+            )
+        sr_dec, sr_reason = unwrap.check_search_roots_lane_isolation(search_roots, cwd, cfg)
+        if sr_dec:
+            return sr_dec, sr_reason
+
+    decision, reason = None, ""
+    if tool in READ_ONLY_TOOLS:
+        decision, reason = None, ""
+    elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        decision, reason = file_edit_decision(tool, tool_input, cwd, cfg, branch_of=branch_of)
+    elif tool.startswith("mcp__"):
+        decision, reason = mcp_decision(tool, tool_input, config=cfg)
+    elif tool in ("Bash", "PowerShell"):
+        decision, reason = shell_decision(
             str(tool_input.get("command") or ""),
-            event.get("cwd") or os.getcwd(),
-            branch_of=branch_of,
-            config=config,
+            cwd,
+            branch_of=branch_of if branch_of is not None else current_branch,
+            config=cfg,
         )
-    return None, ""
+
+    perm_mode = str(event.get("permission_mode") or "").strip()
+    if decision == "ask" and perm_mode not in INTERACTIVE_PERMISSION_MODES:
+        decision = "deny"
+        reason = f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}"
+
+    return decision, reason
+
+
+def _emit_decision(decision, reason):
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
+    )
+
+
+def _should_fail_closed(config_dir=None):
+    if os.environ.get("STEWARDS_FAIL_CLOSED") == "1":
+        return True
+    try:
+        cdir = config_dir or unwrap.default_config_dir()
+        guard_json = os.path.join(cdir, "guard.json")
+        if not os.path.isfile(guard_json):
+            return False
+        with open(guard_json, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return True
+        if "noAccessPaths" in data:
+            raw_nap = data.get("noAccessPaths")
+            if not isinstance(raw_nap, list) or len(raw_nap) > 0:
+                return True
+        if "allowedLanes" in data:
+            return True
+        return False
+    except Exception:
+        return True
+
+
+def _emit_fallback(reason, raw_stdin="", config_dir=None):
+    if _should_fail_closed(config_dir=config_dir):
+        _emit_decision("deny", reason)
+        return
+    sys.stderr.write(f"team-harness guard warning (fallback): {reason}\n")
+    event = None
+    try:
+        if raw_stdin and raw_stdin.strip():
+            parsed = json.loads(raw_stdin)
+            if isinstance(parsed, dict):
+                event = parsed
+    except Exception:
+        event = None
+    if not event:
+        _emit_decision("deny", reason)
+        return
+    tool_name = str(event.get("tool_name") or "")
+    if tool_name in READ_ONLY_TOOLS:
+        return
+    perm_mode = str(event.get("permission_mode") or "").strip()
+    if perm_mode in INTERACTIVE_PERMISSION_MODES:
+        _emit_decision("ask", f"Guard fallback ({reason}). Approve only if you asked for this action.")
+    else:
+        _emit_decision("deny", f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}")
 
 
 def main():
+    raw_stdin = ""
     try:
-        event = json.load(sys.stdin)
-        decision, reason = decide(event)
+        raw_stdin = sys.stdin.read()
     except Exception:
+        raw_stdin = ""
+    if sys.version_info < (3, 9):
+        _emit_fallback(
+            f"Blocked (fail-closed): Python {sys.version_info[0]}.{sys.version_info[1]} is below required 3.9.",
+            raw_stdin=raw_stdin,
+        )
+        return 0
+    try:
+        event = json.loads(raw_stdin)
+        if not isinstance(event, dict):
+            raise ValueError("PreToolUse payload must be a JSON object")
+        decision, reason = decide(event)
+    except Exception as exc:
+        _emit_fallback(
+            f"Blocked (fail-closed): PreToolUse guard encountered an error ({type(exc).__name__}).",
+            raw_stdin=raw_stdin,
+        )
         return 0
     if decision:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                 "permissionDecision": decision,
-                                                 "permissionDecisionReason": reason}}))
+        _emit_decision(decision, reason)
     return 0
 
 

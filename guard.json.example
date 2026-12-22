@@ -1,10 +1,7 @@
 {
   "protectedVolumes": [
     {
-      "label": "ARCHIVE_DRIVE_LABEL",
-      "allowMoveInto": [
-        "Inbox/Offload"
-      ]
+      "label": "ARCHIVE_DRIVE_LABEL"
     }
   ],
   "protectedPaths": [
@@ -12,5 +9,11 @@
   ],
   "sharedCheckouts": [
     "C:/Users/example/Documents/primary-shared-repo"
-  ]
+  ],
+  "safeMcpTools": [
+    "example_internal_cleanup@notion"
+  ],
+  "ghAccountByOwner": {
+    "example-org": "example-gh-user"
+  }
 }
