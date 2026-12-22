@@ -657,7 +657,7 @@ def extract_tool_target_paths(tool_name, tool_input):
                     if isinstance(val, str) and val.strip():
                         paths.append(val.strip())
     pat = tool_input.get("pattern")
-    if tool_name in ("Glob", "Grep") and isinstance(pat, str) and pat.strip():
+    if tool_name == "Glob" and isinstance(pat, str) and pat.strip():
         p_clean = pat.strip().replace("\\", "/")
         prefix_parts = []
         for part in p_clean.split("/"):
@@ -676,17 +676,39 @@ def extract_tool_target_paths(tool_name, tool_input):
     return paths
 
 
-def file_edit_decision(tool_name, tool_input, cwd, cfg):
+def _is_active_claude_scratch_target(cands, config_dir=None):
+    """Allow Claude Code's own `<active_CLAUDE_CONFIG_DIR>/plans/**` and `projects/*/memory/**` files.
+
+    Every resolved candidate (logical + realpath) must sit inside the active profile's `plans/` or
+    `projects/<id>/memory/` subtree, so symlinks to `guard.json`, `settings.json`, or another
+    `~/.claude-*` profile remain denied.
+    """
+    if not cands:
+        return False
+    active_cdir = unwrap.norm_path(config_dir or unwrap.default_config_dir())
+    if not active_cdir:
+        return False
+    plans_prefix = active_cdir + "/plans/"
+    mem_re = re.compile(r"^" + re.escape(active_cdir) + r"/projects/[^/]+/memory/.+$")
+    for cand in cands:
+        if not (cand.startswith(plans_prefix) or mem_re.match(cand)):
+            return False
+    return True
+
+
+def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None):
     """Enforce self-protection, protectedPaths, protectedVolumes, and steering-file `ask` on direct file edits."""
     targets = extract_tool_target_paths(tool_name, tool_input)
     verdict = (None, "")
 
     for raw_target in targets:
         cands = unwrap.norm_real_paths(raw_target, cwd=cwd)
+        active_scratch = _is_active_claude_scratch_target(cands, config_dir=config_dir)
         for cand in cands:
-            sys_hit = unwrap._matches_always_protected(raw_target, cand)
-            if sys_hit:
-                return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
+            if not active_scratch:
+                sys_hit = unwrap._matches_always_protected(raw_target, cand)
+                if sys_hit:
+                    return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
             for nap in cfg.no_access_paths:
                 if unwrap.is_under(cand, nap):
                     return (
@@ -700,12 +722,16 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg):
                             "deny",
                             f"Blocked: `{tool_name}` targets protected volume '{vol.label}' ({vol.root}) outside configured allowMoveInto folders.",
                         )
-            for mp in cfg.machine_protected_paths:
-                if unwrap.is_under(cand, mp):
-                    return "deny", f"Blocked: `{tool_name}` targets protected path ({mp})."
+            if not active_scratch:
+                for mp in cfg.machine_protected_paths:
+                    if unwrap.is_under(cand, mp):
+                        return "deny", f"Blocked: `{tool_name}` targets protected path ({mp})."
             for rp in cfg.repo_protected_paths:
                 if unwrap.is_under(cand, rp):
                     return "deny", f"Blocked: `{tool_name}` targets repo-protected path ({rp})."
+
+        if active_scratch:
+            continue
 
         for cand in cands:
             base = unwrap.basename_lower(cand)
@@ -798,7 +824,7 @@ def decide(event, branch_of=current_branch, config=None):
         )
 
     perm_mode = str(event.get("permission_mode") or "").strip()
-    if decision == "ask" and perm_mode not in ("default", "plan", ""):
+    if decision == "ask" and perm_mode not in ("default", "plan", "auto", ""):
         decision = "deny"
         reason = f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}"
 

@@ -11,8 +11,8 @@ Fail-closed hook bootstrap, multi-org lane binding, and unified read/search/edit
   - Expanded `PreToolUse` matcher to cover `Read`, `Glob`, `Grep`, `LS`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit` alongside `mcp__.*`, `Bash`, and `PowerShell`.
   - Added `"noAccessPaths"` (total read, search, edit, shell, and inline-interpreter `deny`, evaluated with home-variable and `realpath` expansion) and malformed-`guard.json` fail-closed `config_error` handling.
   - Added optional multi-org lane isolation via `"allowedLanes"` and `"laneRoots"` in `${CLAUDE_CONFIG_DIR}/guard.json` paired with `` - **Lane:** `<lane>` `` in `.claude/harness.md` (single-org machines omitting `"allowedLanes"` keep zero-config behavior; `"allowedLanes": []` locks a default profile).
-  - Added `file_edit_decision()` protecting `~/.claude*`, `~/.ssh`, `~/.gemini/config`, `protectedPaths`, and `protectedVolumes` on direct file edits while prompting (`ask`) on `.claude/`, `.github/workflows/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `.mcp.json`.
-  - Upgraded `"ask"` verdicts to `"deny"` whenever `permission_mode` skips interactive confirmation (`"bypassPermissions"`, `"dontAsk"`, `"acceptEdits"`).
+  - Added `file_edit_decision()` protecting `~/.claude*` configs/hooks/plugins (while permitting active-profile `plans/**` and `projects/*/memory/**`), `~/.ssh`, `~/.gemini/config`, `protectedPaths`, and `protectedVolumes` on direct file edits, and prompting (`ask`) on `.claude/`, `.github/workflows/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `.mcp.json`.
+  - Upgraded `"ask"` verdicts to `"deny"` whenever `permission_mode` skips interactive confirmation (`"bypassPermissions"`, `"dontAsk"`, `"acceptEdits"`, while preserving interactive `"default"`, `"plan"`, and `"auto"`), and failed closed on internal guard exceptions whenever `guard.json` or `STEWARDS_FAIL_CLOSED=1` is present.
 
 ## 0.6.0
 

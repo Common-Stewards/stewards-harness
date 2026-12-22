@@ -375,19 +375,21 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 "deny",
                 mode,
             )
-        # plan mode stays interactive ask
-        self.assertEqual(
-            guard.decide(
-                {
-                    "tool_name": "Edit",
-                    "tool_input": {"file_path": "C:/repo/CLAUDE.md"},
-                    "cwd": "C:/repo",
-                    "permission_mode": "plan",
-                },
-                config=cfg,
-            )[0],
-            "ask",
-        )
+        # plan and auto modes stay interactive ask
+        for interactive_mode in ("plan", "auto"):
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": "C:/repo/CLAUDE.md"},
+                        "cwd": "C:/repo",
+                        "permission_mode": interactive_mode,
+                    },
+                    config=cfg,
+                )[0],
+                "ask",
+                interactive_mode,
+            )
 
     def test_no_access_paths_across_read_grep_shell_env_python_and_symlink(self):
         with tempfile.TemporaryDirectory() as td:
@@ -423,6 +425,14 @@ class UnifiedGuards061Tests(unittest.TestCase):
             ]:
                 dec, _ = guard.decide({"tool_name": tool, "tool_input": inp, "cwd": str(work)}, config=cfg)
                 self.assertEqual(dec, "deny", f"{tool} {inp}")
+
+            # Grep regex pattern inside an allowed cwd must not be treated as a filesystem target path
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Grep", "tool_input": {"path": str(work), "pattern": "restricted-org/notes"}, "cwd": str(work)},
+                    config=cfg,
+                )[0]
+            )
 
             if symlink_created:
                 dec_sym, _ = guard.decide(
@@ -500,6 +510,46 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 )[0],
                 "ask",
             )
+
+        # Active CLAUDE_CONFIG_DIR plans/** and projects/*/memory/** stay writable, while guard.json and other profiles stay denied
+        prev_cdir = os.environ.get("CLAUDE_CONFIG_DIR")
+        active_profile = os.path.join(os.path.expanduser("~"), ".claude-org-a")
+        other_profile = os.path.join(os.path.expanduser("~"), ".claude-org-b")
+        cfg_with_profile_prot = unwrap.GuardConfig(
+            machine_protected_paths=[unwrap.norm_path(active_profile), unwrap.norm_path(other_profile)]
+        )
+        os.environ["CLAUDE_CONFIG_DIR"] = active_profile
+        try:
+            for allowed_scratch in (
+                os.path.join(active_profile, "plans", "draft-plan.md"),
+                os.path.join(active_profile, "projects", "repo-slug", "memory", "MEMORY.md"),
+            ):
+                self.assertIsNone(
+                    guard.decide(
+                        {"tool_name": "Write", "tool_input": {"file_path": allowed_scratch}, "cwd": "C:/repo"},
+                        config=cfg_with_profile_prot,
+                    )[0],
+                    allowed_scratch,
+                )
+            for still_denied in (
+                os.path.join(active_profile, "guard.json"),
+                os.path.join(active_profile, "settings.json"),
+                os.path.join(other_profile, "plans", "draft-plan.md"),
+                os.path.join(other_profile, "projects", "repo-slug", "memory", "MEMORY.md"),
+            ):
+                self.assertEqual(
+                    guard.decide(
+                        {"tool_name": "Write", "tool_input": {"file_path": still_denied}, "cwd": "C:/repo"},
+                        config=cfg_with_profile_prot,
+                    )[0],
+                    "deny",
+                    still_denied,
+                )
+        finally:
+            if prev_cdir is None:
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+            else:
+                os.environ["CLAUDE_CONFIG_DIR"] = prev_cdir
 
     def test_lane_isolation_longest_prefix_conflicts_and_malformed_config(self):
         with tempfile.TemporaryDirectory() as td:
