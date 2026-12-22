@@ -2853,7 +2853,7 @@ def _extract_snippet_assignments(code):
             if is_path_ctor:
                 extra, _ = _consume_path_slash_parts(code, close_idx)
                 parts.extend(extra)
-            assigns.append((pos, var_name, "/".join(parts), is_path_ctor))
+            assigns.append((pos, var_name, _join_path_parts(parts), is_path_ctor))
     assigns.sort(key=lambda item: item[0])
     # Resolve simple `q = p / 'child'` assignments in order
     extra_assigns = []
@@ -2862,7 +2862,7 @@ def _extract_snippet_assignments(code):
         base_map, base_paths = _var_state_before(assigns + extra_assigns, m.start())
         if rhs_var in base_paths and lit:
             tail, _ = _consume_path_slash_parts(code, m.end())
-            joined = "/".join([base_map[rhs_var][-1].rstrip("/\\"), lit] + tail)
+            joined = _join_path_parts([base_map[rhs_var][-1], lit] + tail)
             extra_assigns.append((m.start(), lhs, joined, True))
     if extra_assigns:
         assigns.extend(extra_assigns)
@@ -2972,31 +2972,31 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
     for tok_id in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", no_quotes):
         if tok_id in var_map:
             resolved.extend(var_map[tok_id])
-    # Join multi-component Path(...) or path.join(...) constructors inside argument expressions
-    for _, ctor_args in _iter_call_args(arg_expr, re.compile(r"(?:\bPath|\bjoin)\s*\(")):
+    # Join multi-component Path(...) or path.join/resolve(...) constructors inside argument expressions
+    for _, ctor_args in _iter_call_args(arg_expr, re.compile(r"(?:\bPath|\bjoin|\bresolve)\s*\(")):
         comp_parts = []
         for raw_c in _split_top_level_args(ctor_args):
             c_vals = _resolve_call_arg_targets(raw_c, var_map, [], lit_re)
             if len(c_vals) == 1:
-                comp_parts.append(c_vals[0].rstrip("/\\"))
+                comp_parts.append(c_vals[0])
             else:
                 comp_parts = []
                 break
         if len(comp_parts) >= 2:
-            resolved.append("/".join(comp_parts))
+            resolved.append(_join_path_parts(comp_parts))
     if "/" in no_quotes and len(resolved) >= 2:
         # Also include joined path for expressions like `Path('.claude') / 'settings.json'` or `p / 'settings.json'`
         slash_parts = []
         for seg in arg_expr.split("/"):
             s_lits = [a or b for a, b in lit_re.findall(seg) if (a or b)]
             if s_lits:
-                slash_parts.extend(x.strip("/\\") for x in s_lits)
+                slash_parts.extend(s_lits)
             else:
                 s_id = seg.strip().strip("()")
                 if s_id in var_map:
-                    slash_parts.append(var_map[s_id][-1].rstrip("/\\"))
+                    slash_parts.append(var_map[s_id][-1])
         if len(slash_parts) >= 2:
-            resolved.append("/".join(slash_parts))
+            resolved.append(_join_path_parts(slash_parts))
     return resolved if resolved else list(all_lits)
 
 
