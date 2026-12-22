@@ -3020,8 +3020,8 @@ def _ast_dotted_name(node, aliases=None):
 
 def _ast_eval_path(node, env, aliases=None, cwd=""):
     """Evaluate a Python AST path expression to `(str_or_None, is_path_bool)`."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value, False
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
+        return os.fsdecode(node.value), False
     if isinstance(node, ast.Name):
         return env.get(node.id, (None, False))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
@@ -3112,9 +3112,9 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         return False, (None, "")
 
     all_lits = [
-        n.value
+        os.fsdecode(n.value)
         for n in ast.walk(tree)
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value
+        if isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)) and n.value
     ]
     env = {}
     aliases = {}
