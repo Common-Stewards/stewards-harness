@@ -2721,7 +2721,7 @@ _VAR_ASSIGN_RE = re.compile(
     r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
 )
 _PATH_VAR_ASSIGN_OPEN_RE = re.compile(
-    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:pathlib\.)?Path\s*\("
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*((?:pathlib\.)?Path|(?:os\.)?path\.(?:join|resolve))\s*\("
 )
 
 
@@ -2760,6 +2760,7 @@ def _extract_snippet_assignments(code):
         if not m_pa:
             continue
         var_name = m_pa.group(1)
+        is_path_ctor = "Path" in m_pa.group(2)
         parts = []
         for raw_arg in _split_top_level_args(arg_str):
             m_lit = _PURE_STR_LIT_RE.match(raw_arg)
@@ -2769,9 +2770,10 @@ def _extract_snippet_assignments(code):
             parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
         if parts:
             close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
-            extra, _ = _consume_path_slash_parts(code, close_idx)
-            parts.extend(extra)
-            assigns.append((pos, var_name, "/".join(parts), True))
+            if is_path_ctor:
+                extra, _ = _consume_path_slash_parts(code, close_idx)
+                parts.extend(extra)
+            assigns.append((pos, var_name, "/".join(parts), is_path_ctor))
     assigns.sort(key=lambda item: item[0])
     # Resolve simple `q = p / 'child'` assignments in order
     extra_assigns = []
@@ -3086,7 +3088,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             elif cname in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "rmtree", "remove", "unlink", "rmdir"):
                 tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
                 _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
-            elif cname in ("shutil.move", "os.rename", "os.replace", "move"):
+            elif cname in ("shutil.move", "os.rename", "os.replace", "move", "rename", "replace"):
                 if len(node.args) >= 2:
                     srcs = _resolve_arg_list(node.args[0])
                     dsts = _resolve_arg_list(node.args[1])
