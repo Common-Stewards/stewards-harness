@@ -1,5 +1,5 @@
 {
-  "description": "Team harness guard: SessionStart checks Python, guard.json, and optional lane binding; PreToolUse runs through fail-closed Node bootstrap (run_hook.mjs) across connector, shell, read/search, and file-edit tools to enforce noAccessPaths, lane isolation, protected volumes/paths, non-interactive ask->deny upgrade, and human confirmation for outward or irreversible actions.",
+  "description": "Team harness guard: SessionStart checks Python, guard.json, and optional lane binding; PreToolUse runs via Node bootstrap (run_hook.mjs) across connector, shell, read/search, and file-edit tools with scoped fail-closed for privacy/lane configs, allowing moves/edits on protected volumes while prompting on deletes, Windows system/drive-root moves, execution/policy file edits, and irreversible outward actions.",
   "hooks": {
     "SessionStart": [
       {

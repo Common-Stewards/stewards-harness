@@ -8,12 +8,15 @@
  * missing or the guard process exits non-zero / crashes.
  */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
 const SCRIPTS_DIR = path.dirname(__filename);
+const READ_ONLY_TOOLS = new Set(["Read", "Glob", "Grep", "LS"]);
+const INTERACTIVE_PERMISSION_MODES = new Set(["default", "plan", "auto", "acceptEdits", ""]);
 
 function parseArgs(argv) {
   let mode = "pre-tool-use";
@@ -106,7 +109,52 @@ function findPythonCandidates() {
   return candidates;
 }
 
-function emitFailClosed(mode, isAgy, reason) {
+function defaultConfigDir() {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+}
+
+function hasStrictIsolationConfig(configDir = defaultConfigDir()) {
+  if (process.env.STEWARDS_FAIL_CLOSED === "1") {
+    return true;
+  }
+  const guardPath = path.join(configDir, "guard.json");
+  if (!existsSync(guardPath)) {
+    return false;
+  }
+  try {
+    const raw = readFileSync(guardPath, "utf8");
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      return true;
+    }
+    if (
+      data.noAccessPaths != null &&
+      (!Array.isArray(data.noAccessPaths) || data.noAccessPaths.length > 0)
+    ) {
+      return true;
+    }
+    if (Object.prototype.hasOwnProperty.call(data, "allowedLanes")) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function emitPreToolUse(decision, reason) {
+  process.stdout.write(
+    `${JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: decision,
+        permissionDecisionReason: reason,
+      },
+    })}\n`,
+  );
+}
+
+function emitFailClosed(mode, isAgy, reason, stdinBuf = Buffer.alloc(0)) {
   if (mode === "session-start") {
     process.stdout.write(`WARNING (team-harness SessionStart check):\n  - ${reason}\n`);
     return;
@@ -115,15 +163,41 @@ function emitFailClosed(mode, isAgy, reason) {
     process.stdout.write(`${JSON.stringify({ decision: "deny", reason })}\n`);
     return;
   }
-  process.stdout.write(
-    `${JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: reason,
-      },
-    })}\n`,
-  );
+  if (hasStrictIsolationConfig()) {
+    emitPreToolUse("deny", reason);
+    return;
+  }
+
+  process.stderr.write(`team-harness guard warning (fallback): ${reason}\n`);
+  let event = null;
+  try {
+    const raw = stdinBuf.toString("utf8").trim();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        event = parsed;
+      }
+    }
+  } catch {
+    event = null;
+  }
+
+  if (!event) {
+    emitPreToolUse("deny", reason);
+    return;
+  }
+
+  const toolName = String(event.tool_name || "");
+  if (READ_ONLY_TOOLS.has(toolName)) {
+    return;
+  }
+
+  const permMode = String(event.permission_mode || "").trim();
+  if (INTERACTIVE_PERMISSION_MODES.has(permMode)) {
+    emitPreToolUse("ask", `Guard fallback (${reason}). Approve only if you asked for this action.`);
+  } else {
+    emitPreToolUse("deny", `Blocked (non-interactive permission_mode='${permMode}'): ${reason}`);
+  }
 }
 
 function readStdin() {
@@ -179,6 +253,7 @@ async function main() {
       mode,
       isAgy,
       `Blocked (fail-closed): guard script not found at ${resolvedScript}.`,
+      stdinBuf,
     );
     process.exit(0);
   }
@@ -189,6 +264,7 @@ async function main() {
       mode,
       isAgy,
       "Blocked (fail-closed): Python 3.9+ is missing from PATH or resolves only to a Windows Store stub, so team-harness safety checks cannot run. Install Python 3.12+ and disable the WindowsApps python.exe alias.",
+      stdinBuf,
     );
     process.exit(0);
   }
@@ -212,6 +288,7 @@ async function main() {
       mode,
       isAgy,
       `Blocked (fail-closed): team-harness safety guard failed (${detail}).`,
+      stdinBuf,
     );
     process.exit(0);
   }
@@ -226,14 +303,14 @@ async function main() {
   const trimmed = lastResult.stdout.trim();
   if (isAgy) {
     if (!trimmed) {
-      emitFailClosed(mode, true, "Blocked (fail-closed): Antigravity guard produced empty output.");
+      emitFailClosed(mode, true, "Blocked (fail-closed): Antigravity guard produced empty output.", stdinBuf);
       process.exit(0);
     }
     try {
       JSON.parse(trimmed);
       process.stdout.write(`${trimmed}\n`);
     } catch {
-      emitFailClosed(mode, true, "Blocked (fail-closed): Antigravity guard returned invalid JSON.");
+      emitFailClosed(mode, true, "Blocked (fail-closed): Antigravity guard returned invalid JSON.", stdinBuf);
     }
     process.exit(0);
   }
@@ -243,7 +320,7 @@ async function main() {
       JSON.parse(trimmed);
       process.stdout.write(`${trimmed}\n`);
     } catch {
-      emitFailClosed(mode, false, "Blocked (fail-closed): PreToolUse guard returned invalid JSON.");
+      emitFailClosed(mode, false, "Blocked (fail-closed): PreToolUse guard returned invalid JSON.", stdinBuf);
     }
   }
   process.exit(0);

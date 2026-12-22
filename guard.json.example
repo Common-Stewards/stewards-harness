@@ -1,27 +1,19 @@
 {
   "protectedVolumes": [
     {
-      "label": "ARCHIVE_DRIVE_LABEL",
-      "allowMoveInto": [
-        "Inbox/Offload"
-      ]
+      "label": "ARCHIVE_DRIVE_LABEL"
     }
   ],
   "protectedPaths": [
     "G:/Shared drives/Example-Shared-Drive"
   ],
-  "noAccessPaths": [
-    "G:/Shared drives/Org-Drive",
-    "C:/Users/example/Documents/restricted-org-repo"
-  ],
   "sharedCheckouts": [
     "C:/Users/example/Documents/primary-shared-repo"
   ],
-  "allowedLanes": [
-    "org-a"
+  "safeMcpTools": [
+    "example_internal_cleanup@notion"
   ],
-  "laneRoots": {
-    "C:/Users/example/Documents/org-a": "org-a",
-    "C:/Users/example/Documents/org-b": "org-b"
+  "ghAccountByOwner": {
+    "example-org": "example-gh-user"
   }
 }

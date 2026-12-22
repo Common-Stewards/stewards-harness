@@ -2,6 +2,21 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.6.2
+
+Streamlined `team-harness` guard rules and reconciled unified guards (`0.6.1`) with protected-volume delete-only prompting. Other plugins are unchanged.
+
+- **Protected volumes & paths unified across shell and direct file tools (`unwrap.py`, `guard_actions.py`):**
+  - Moves, renames (`mv`, `Move-Item`, `Rename-Item`, `ren`, `.NET [IO.File|Directory]::Move`, Python `shutil.move`/`os.rename`/`os.replace`, Node `rename`/`renameSync`, `rclone move`), and direct `Edit`/`Write` on `protectedVolumes` and machine `protectedPaths` are now allowed; `allowMoveInto` is deprecated (still parsed for compatibility, omitted from `guard.json.example`).
+  - Deletes on protected volumes/paths (`rm`, `rmdir`, `del`, `Remove-Item`, `Get-ChildItem | Remove-Item`, `.NET ::Delete`, Python/Node deletes, `find -delete`/`-exec`, `rclone purge|delete|sync`, `git clean -f`, `robocopy /MIR|/PURGE`, `rsync --delete`) and direct edits on `repo_protected_paths` return `ask` (keeping `deny` > `ask` precedence across compound/multi-target commands).
+  - Moves touching Windows drive roots (`C:\`), `C:/Windows`, or `Program Files` return `ask`; deletes on all always-protected system/credential roots and moves/writes on credential, home, or POSIX roots stay `deny` (with symlink-safe realpath checks, active `plans/`/`memory/` allow, and `~/.ssh/known_hosts` `ask` parity across shell and direct edits).
+- **Interactive friction fixes (`guard_actions.py`, `run_hook.mjs`, `unwrap.py`, `check_python_env.py`):**
+  - Added `"acceptEdits"` to `INTERACTIVE_PERMISSION_MODES` so interactive "Accept Edits" sessions prompt (`ask`) instead of hard-denying; non-interactive modes still upgrade `ask` -> `deny`.
+  - Consolidated scoped fail-closed across `run_hook.mjs` and `guard_actions.py`: hard `deny` when `STEWARDS_FAIL_CLOSED=1`, `--agy`, invalid `guard.json`, `noAccessPaths`, or `allowedLanes` is active; otherwise warns on stderr, fails open on read tools, and emits `ask` (or `deny` in non-interactive modes) on mutating/MCP tools.
+  - Segmented repository steering files via shared `classify_repo_steering_path`: `.github/workflows/`, `.mcp.json`, `.claude/settings*.json`, `.claude/hooks/`, `.claude/harness.md`, and `.claude/guard-paths.json` always prompt (`ask`) on both direct edits and shell writes; prose/skill files (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.claude/skills/`, `.claude/agents/`, `.claude/commands/`) pass inside worktrees and non-protected branches via zero-subprocess `.git/HEAD` inspection.
+  - Added per-machine `safeMcpTools` (`tool@server_key`, checked strictly after `SPEND`, `ASK_ANY_SERVER`, destructive SQL, and `OUTWARD`) and `ghAccountByOwner` config parsing with non-blocking `SessionStart` warnings in `check_python_env.py`.
+  - Cleaned `guard.json.example` to omit multi-org `allowedLanes`/`noAccessPaths`/`laneRoots` so single-org adopters are never locked out by default.
+
 ## 0.6.1
 
 Fail-closed hook bootstrap, multi-org lane binding, and unified read/search/edit path isolation in `team-harness`. Other plugins are unchanged.

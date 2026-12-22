@@ -20,8 +20,9 @@ import guard_actions as guard  # noqa: E402
 import unwrap  # noqa: E402
 
 
-def mcp(server, tool, tool_input=None):
-    return guard.decide({"tool_name": f"mcp__{server}__{tool}", "tool_input": tool_input or {}})[0]
+def mcp(server, tool, tool_input=None, config=None):
+    cfg = config if config is not None else unwrap.GuardConfig()
+    return guard.decide({"tool_name": f"mcp__{server}__{tool}", "tool_input": tool_input or {}}, config=cfg)[0]
 
 
 def shell(command, branch="feat/topic", config=None):
@@ -276,11 +277,18 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_silent_and_fail_open_on_reads_and_bad_input(self):
-        """R1/A1: fail open on malformed stdin when no guard.json is installed on unconfigured machines."""
+    def test_silent_and_fail_open_on_reads_and_scoped_fallback_on_bad_input(self):
+        """R1/A1 + v0.6.2: reads pass silently; unparseable stdin fails closed (deny) so unknown mutations are never silently skipped."""
         self.assertEqual(self.run_main(json.dumps({"tool_name": "Read", "tool_input": {}})), (0, ""))
-        self.assertEqual(self.run_main("not json"), (0, ""))
-        self.assertEqual(self.run_main(""), (0, ""))
+        for bad_raw in ("not json", ""):
+            old_err = sys.stderr
+            sys.stderr = io.StringIO()
+            try:
+                code, out = self.run_main(bad_raw)
+            finally:
+                sys.stderr = old_err
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_assistant_cli_bypass_flags_denied_via_hook(self):
         code, out = self.run_main(
@@ -321,7 +329,7 @@ class UnifiedGuards061Tests(unittest.TestCase):
 
     def test_non_interactive_permission_mode_upgrades_ask_to_deny(self):
         cfg = unwrap.GuardConfig()
-        for mode in ("bypassPermissions", "dontAsk", "acceptEdits"):
+        for mode in ("bypassPermissions", "dontAsk", "futureHeadlessMode"):
             self.assertEqual(
                 guard.decide(
                     {
@@ -375,16 +383,30 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 "deny",
                 mode,
             )
-        # plan and auto modes stay interactive ask
-        for interactive_mode in ("plan", "auto"):
+        # Interactive modes (including acceptEdits, plan, auto, default) keep ask prompts
+        for interactive_mode in ("default", "plan", "auto", "acceptEdits", ""):
             self.assertEqual(
                 guard.decide(
                     {
                         "tool_name": "Edit",
-                        "tool_input": {"file_path": "C:/repo/CLAUDE.md"},
+                        "tool_input": {"file_path": "C:/repo/.claude/settings.json"},
                         "cwd": "C:/repo",
                         "permission_mode": interactive_mode,
                     },
+                    config=cfg,
+                )[0],
+                "ask",
+                interactive_mode,
+            )
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "git push origin main"},
+                        "cwd": "C:/repo",
+                        "permission_mode": interactive_mode,
+                    },
+                    branch_of=lambda _: "main",
                     config=cfg,
                 )[0],
                 "ask",
@@ -522,9 +544,6 @@ class UnifiedGuards061Tests(unittest.TestCase):
             "~/.claude/settings.json",
             "~/.ssh/config",
             "~/.gemini/config/guard.json",
-            "G:/Shared drives/Example-Shared-Drive/budget.xlsx",
-            "C:/repo/protected-docs/policy.md",
-            "F:/Catalog/master.db",
         ):
             dec, _ = guard.decide(
                 {"tool_name": "Write", "tool_input": {"file_path": bad_path}, "cwd": "C:/repo"},
@@ -532,38 +551,102 @@ class UnifiedGuards061Tests(unittest.TestCase):
             )
             self.assertEqual(dec, "deny", bad_path)
 
-        # allowMoveInto subfolder on protected volume is allowed
-        self.assertIsNone(
-            guard.decide(
-                {"tool_name": "Write", "tool_input": {"file_path": "F:/Inbox/Offload/note.md"}, "cwd": "C:/repo"},
-                config=cfg,
-            )[0]
-        )
+        # Direct edits on protectedVolumes and machine_protected_paths are allowed; repo_protected_paths and known_hosts ask
+        for allowed_path in (
+            "F:/Catalog/master.db",
+            "F:/Inbox/Offload/note.md",
+            "G:/Shared drives/Example-Shared-Drive/budget.xlsx",
+        ):
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Write", "tool_input": {"file_path": allowed_path}, "cwd": "C:/repo"},
+                    config=cfg,
+                )[0],
+                allowed_path,
+            )
+        for edit_ask_path in (
+            "C:/repo/protected-docs/policy.md",
+            "~/.ssh/known_hosts",
+        ):
+            self.assertEqual(
+                guard.decide(
+                    {"tool_name": "Write", "tool_input": {"file_path": edit_ask_path}, "cwd": "C:/repo"},
+                    config=cfg,
+                )[0],
+                "ask",
+                edit_ask_path,
+            )
 
-        # Steering files ask in interactive default mode
-        for ask_path in (
+        # Execution/policy files always ask; prose/skill files ask on main/detached HEAD and pass on feature branch or worktree
+        for always_ask_path in (
             "C:/repo/.claude/settings.json",
+            "C:/repo/.claude/settings.local.json",
+            "C:/repo/.claude/settings.custom.json",
+            "C:/repo/.claude/hooks/pre.py",
+            "C:/repo/.claude/harness.md",
+            "C:/repo/.claude/guard-paths.json",
             "C:/repo/.github/workflows/ci.yml",
-            "C:/repo/CLAUDE.md",
-            "C:/repo/AGENTS.md",
-            "C:/repo/GEMINI.md",
             "C:/repo/.mcp.json",
         ):
             dec, _ = guard.decide(
-                {"tool_name": "Edit", "tool_input": {"file_path": ask_path}, "cwd": "C:/repo"},
+                {"tool_name": "Edit", "tool_input": {"file_path": always_ask_path}, "cwd": "C:/repo"},
+                branch_of=lambda _: "feat/topic",
                 config=cfg,
             )
-            self.assertEqual(dec, "ask", ask_path)
+            self.assertEqual(dec, "ask", always_ask_path)
 
-        # Normal source edit inside a real `.claude/worktrees/<name>` linked worktree must NOT false-positive as `.claude/`
+        for prose_path in (
+            "C:/repo/CLAUDE.md",
+            "C:/repo/AGENTS.md",
+            "C:/repo/GEMINI.md",
+            "C:/repo/.claude/skills/foo/SKILL.md",
+        ):
+            self.assertEqual(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": prose_path}, "cwd": "C:/repo"},
+                    branch_of=lambda _: "main",
+                    config=cfg,
+                )[0],
+                "ask",
+                f"main {prose_path}",
+            )
+            self.assertEqual(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": prose_path}, "cwd": "C:/repo"},
+                    branch_of=lambda _: "",
+                    config=cfg,
+                )[0],
+                "ask",
+                f"detached {prose_path}",
+            )
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": prose_path}, "cwd": "C:/repo"},
+                    branch_of=lambda _: "feat/docs",
+                    config=cfg,
+                )[0],
+                f"feature branch {prose_path}",
+            )
+
+        # Normal source edit and prose/skill edit inside a real `.claude/worktrees/<name>` linked worktree pass; harness.md still asks
         with tempfile.TemporaryDirectory() as td:
+            primary_git = Path(td, "primary", ".git", "worktrees", "feat-branch")
+            primary_git.mkdir(parents=True)
+            (primary_git / "HEAD").write_text("ref: refs/heads/feat/branch\n", encoding="utf-8")
             wt = Path(td, "primary", ".claude", "worktrees", "feat-branch")
             (wt / "src").mkdir(parents=True)
             (wt / ".git").write_text("gitdir: ../../../.git/worktrees/feat-branch\n", encoding="utf-8")
+            self.assertEqual(unwrap._read_git_head_branch(str(wt)), "feat/branch")
             wt_cfg = unwrap.load_guard_config(str(wt), config_dir=td, volume_labels={})
             self.assertIsNone(
                 guard.decide(
                     {"tool_name": "Edit", "tool_input": {"file_path": str(wt / "src" / "main.py")}, "cwd": str(wt)},
+                    config=wt_cfg,
+                )[0]
+            )
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": str(wt / "CLAUDE.md")}, "cwd": str(wt)},
                     config=wt_cfg,
                 )[0]
             )
@@ -779,13 +862,62 @@ class UnifiedGuards061Tests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("allowedLanes=[]", out)
 
-    def test_run_hook_mjs_missing_python_stub_skip_and_crash_fail_closed(self):
+    def test_safe_mcp_tools_and_gh_account_by_owner_non_bricking_warnings(self):
+        """v0.6.2: safeMcpTools requires tool@server_key, never overrides SPEND/OUTWARD/SQL/ASK_ANY_SERVER, and malformed entries warn without bricking PreToolUse."""
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "guard.json").write_text(
+                json.dumps({
+                    "safeMcpTools": [
+                        "Remove_Temp_Block@Notion",
+                        "bad_no_at_sign",
+                        "@missing_tool",
+                        "missing_server@",
+                        "create_refund@stripe",
+                        "send_message@gmail",
+                        "d1_database_query@cloudflare",
+                        "create_search_campaign@adspirer",
+                    ],
+                    "ghAccountByOwner": {"Example-Org": "example-gh-user"},
+                }),
+                encoding="utf-8",
+            )
+            cfg = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+            self.assertEqual(cfg.config_error, "")
+            self.assertEqual(cfg.gh_account_error, "")
+            self.assertEqual(cfg.gh_account_by_owner, {"example-org": "example-gh-user"})
+            self.assertIn("remove_temp_block@notion", cfg.safe_mcp_tools)
+            self.assertEqual(len(cfg.config_warnings), 3)
+
+            # Allowed internal tool matched case-insensitively
+            self.assertIsNone(mcp("claude_ai_Notion", "Remove_Temp_Block", config=cfg))
+            # Never overrides SPEND, ASK_ANY_SERVER, destructive SQL, or OUTWARD
+            self.assertEqual(mcp("claude_ai_Adspirer", "create_search_campaign", config=cfg), "deny")
+            self.assertEqual(mcp("plugin_stripe", "create_refund", config=cfg), "ask")
+            self.assertEqual(mcp("claude_ai_Gmail", "send_message", config=cfg), "ask")
+            self.assertEqual(mcp("cloudflare", "d1_database_query", {"sql": "DROP TABLE t"}, config=cfg), "ask")
+
+            # Malformed ghAccountByOwner sets gh_account_error + warning, never bricks PreToolUse
+            (Path(td) / "guard.json").write_text(json.dumps({"ghAccountByOwner": ["bad"]}), encoding="utf-8")
+            cfg_bad_gh = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+            self.assertEqual(cfg_bad_gh.config_error, "")
+            self.assertTrue(bool(cfg_bad_gh.gh_account_error))
+            self.assertIsNone(
+                guard.decide({"tool_name": "Read", "tool_input": {"file_path": "C:/repo/README.md"}, "cwd": "C:/repo"}, config=cfg_bad_gh)[0]
+            )
+            _, warns = check_python_env.check_env(
+                executable=r"C:\Python313\python.exe",
+                version_info=(3, 13, 0),
+                which_fn=lambda cmd: r"C:\Python313\python.exe" if cmd == "python" else None,
+                env={"CLAUDE_CONFIG_DIR": td},
+            )
+            self.assertTrue(any("ghAccountByOwner" in w for w in warns), warns)
+
+    def test_run_hook_mjs_missing_python_stub_skip_and_crash_scoped_fallback(self):
         node_bin = shutil.which("node")
         self.assertIsNotNone(node_bin, "node is required to test run_hook.mjs")
         run_hook = str(Path(__file__).parent / "run_hook.mjs")
 
         with tempfile.TemporaryDirectory() as td:
-            # 1. PATH containing ONLY a mock WindowsApps stub -> fail-closed deny JSON
             stub_dir = Path(td, "WindowsApps")
             stub_dir.mkdir()
             stub_name = "python.exe" if os.name == "nt" else "python3"
@@ -795,8 +927,46 @@ class UnifiedGuards061Tests(unittest.TestCase):
             env_no_py["PATH"] = str(stub_dir)
             env_no_py["TEAM_HARNESS_NO_PYTHON_FALLBACK"] = "1"
             env_no_py["CLAUDE_CONFIG_DIR"] = td
+            env_no_py.pop("STEWARDS_FAIL_CLOSED", None)
 
-            proc = subprocess.run(
+            # 1a. Without privacy/lane isolation: Read fails open (+ stderr warning), interactive Bash asks, non-interactive Bash denies
+            proc_read = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Read", "tool_input": {}, "permission_mode": "default"}),
+                capture_output=True,
+                text=True,
+                env=env_no_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_read.returncode, 0)
+            self.assertEqual(proc_read.stdout.strip(), "")
+            self.assertIn("guard warning", proc_read.stderr)
+
+            proc_bash_ask = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "acceptEdits"}),
+                capture_output=True,
+                text=True,
+                env=env_no_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_bash_ask.returncode, 0)
+            self.assertEqual(json.loads(proc_bash_ask.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
+
+            proc_bash_headless = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}, "permission_mode": "dontAsk"}),
+                capture_output=True,
+                text=True,
+                env=env_no_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_bash_headless.returncode, 0)
+            self.assertEqual(json.loads(proc_bash_headless.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # 1b. With privacy/lane isolation configured in guard.json: Read fails closed (`deny`)
+            (Path(td) / "guard.json").write_text(json.dumps({"noAccessPaths": ["C:/restricted"]}), encoding="utf-8")
+            proc_strict = subprocess.run(
                 [node_bin, run_hook, "pre-tool-use"],
                 input=json.dumps({"tool_name": "Read", "tool_input": {}}),
                 capture_output=True,
@@ -804,11 +974,23 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 env=env_no_py,
                 timeout=15,
             )
-            self.assertEqual(proc.returncode, 0)
-            parsed = json.loads(proc.stdout)
-            self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(proc_strict.returncode, 0)
+            self.assertEqual(json.loads(proc_strict.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
-            # 2. Crashing Python script -> fail-closed deny JSON (Claude and --agy formats)
+            # Non-array malformed noAccessPaths also fails closed
+            (Path(td) / "guard.json").write_text(json.dumps({"noAccessPaths": 123}), encoding="utf-8")
+            proc_bad_nap = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Read", "tool_input": {}}),
+                capture_output=True,
+                text=True,
+                env=env_no_py,
+                timeout=15,
+            )
+            self.assertEqual(json.loads(proc_bad_nap.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+            (Path(td) / "guard.json").unlink()
+
+            # 2. Crashing Python script -> scoped fallback (deny on empty/non-Read, deny on --agy)
             crash_py = Path(td, "crash_guard.py")
             crash_py.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
             real_py_dir = str(Path(sys.executable).parent)
@@ -816,6 +998,7 @@ class UnifiedGuards061Tests(unittest.TestCase):
             env_with_py["PATH"] = os.pathsep.join([str(stub_dir), real_py_dir])
             env_with_py["TEAM_HARNESS_NO_PYTHON_FALLBACK"] = "1"
             env_with_py["CLAUDE_CONFIG_DIR"] = td
+            env_with_py.pop("STEWARDS_FAIL_CLOSED", None)
 
             proc_crash = subprocess.run(
                 [node_bin, run_hook, "pre-tool-use", "--script", str(crash_py)],
@@ -826,7 +1009,7 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 timeout=15,
             )
             self.assertEqual(proc_crash.returncode, 0)
-            self.assertEqual(json.loads(proc_crash.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertEqual(json.loads(proc_crash.stdout)["hookSpecificOutput"]["permissionDecision"], "ask")
 
             proc_agy_crash = subprocess.run(
                 [node_bin, run_hook, "pre-tool-use", "--agy", "--script", str(crash_py)],

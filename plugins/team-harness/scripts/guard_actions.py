@@ -4,18 +4,22 @@
 Claude Code runs this before every connector (MCP), Bash and PowerShell call in a project that enables the
 team-harness plugin (see `hooks/hooks.json`). It reads the hook's JSON on stdin and prints one decision:
 
-- **ask**: the call waits for a person to approve it in the chat. In a run nobody is watching (a scheduled
-  task, `claude -p`, an unattended worker) there is no one to ask, so Claude Code refuses the call. Used for
-  sending, posting, publishing, sharing, inviting, deleting, pushing to the default branch, production
-  deploys, making a repository public, `gh auth switch`, and wrapped forms of those commands.
-- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), destructive filesystem operations
-  on system roots or config-declared protected paths/volumes, undecodable `-EncodedCommand` / base64 `iex`,
-  and branch mutations inside an opted-in shared checkout (never inside a worktree).
-- nothing: the call goes ahead. Reads, drafts and ordinary edits are not slowed down.
+- **ask**: the call waits for a person to approve it in the chat. In a non-interactive run (`permission_mode`
+  outside `default`, `plan`, `auto`, `acceptEdits`, or empty), `ask` is upgraded to `deny`. Used for sending,
+  posting, publishing, sharing, inviting, deleting (including deletes on config-declared protected
+  paths/volumes), direct edits on repo-protected paths or repository execution/policy files, moves touching
+  Windows drive roots or `Windows`/`Program Files`, pushing to the default branch, production deploys, making
+  a repository public, `gh auth switch`, and wrapped forms of those commands.
+- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), deletes on always-protected
+  system/credential roots, moves/writes on credential, home, or POSIX roots, `noAccessPaths`, org lane
+  violations, undecodable `-EncodedCommand` / base64 `iex`, and branch mutations inside an opted-in shared
+  checkout (never inside a worktree).
+- nothing: the call goes ahead. Reads, drafts, moves/edits on protected volumes, and ordinary worktree edits
+  are not slowed down.
 
-Fails closed (`deny`) when `guard.json` or `STEWARDS_FAIL_CLOSED=1` is present (and fails open on
-unconfigured single-org machines so broken stdin never halts unconfigured chats).
-Needs Python 3.9+ and no third-party packages.
+Fails closed (`deny`) when `STEWARDS_FAIL_CLOSED=1` or `guard.json` declares `noAccessPaths`, `allowedLanes`,
+or fails JSON parsing; otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in
+non-interactive modes) on mutating/MCP tools. Needs Python 3.9+ and no third-party packages.
 """
 import json
 import os
@@ -122,7 +126,7 @@ def is_read(tool):
     return verb(tool) in READ_VERBS
 
 
-def mcp_decision(tool_name, tool_input):
+def mcp_decision(tool_name, tool_input, config=None):
     """('ask' | 'deny' | None, reason) for one connector call."""
     parts = tool_name.split("__")
     if len(parts) < 3:
@@ -146,20 +150,24 @@ def mcp_decision(tool_name, tool_input):
                         "writes because there is no spend cap. Make the change in the ad platform yourself, or "
                         "ask the admin to allow it in the plugin's guard (scripts/guard_actions.py, SPEND).")
 
-    if tool in SAFE_TOOLS or f"{tool}@{key}" in SAFE_TOOLS:
-        return None, ""
     reason = (f"{label} reaches people outside this chat or can't be undone, so it needs a person's yes "
               "in this conversation. If nobody is watching this run, it stays blocked: put the step on the "
               "status board for the owner instead.")
-    if tool.lower() in ASK_ANY_SERVER:
+    tool_low = tool.lower()
+    if tool_low in ASK_ANY_SERVER:
         return "ask", reason
-    if tool.lower() in SQL_TOOLS and destructive_sql(_input_text(tool_input)):
+    if tool_low in SQL_TOOLS and destructive_sql(_input_text(tool_input)):
         return "ask", (f"{label} runs SQL that drops or empties data and can't be undone, so it needs a "
                        "person's yes in this conversation.")
-    names = set(re.split(r"[-_]", tool.lower()))
-    if verb(tool) in ASK_VERBS or names & ASK_ANYWHERE or tool in ASK_TOOLS.get(key, set()):
-        return "ask", reason
     if key in OUTWARD and not is_read(tool) and tool not in OUTWARD[key]:
+        return "ask", reason
+
+    user_safe = config.safe_mcp_tools if config and getattr(config, "safe_mcp_tools", None) else set()
+    if tool_low in SAFE_TOOLS or f"{tool_low}@{key}" in (SAFE_TOOLS | user_safe):
+        return None, ""
+
+    names = set(re.split(r"[-_]", tool_low))
+    if verb(tool) in ASK_VERBS or names & ASK_ANYWHERE or tool in ASK_TOOLS.get(key, set()):
         return "ask", reason
     return None, ""
 
@@ -707,32 +715,22 @@ def extract_tool_target_paths(tool_name, tool_input):
     return paths
 
 
+READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "LS"}
+INTERACTIVE_PERMISSION_MODES = {"default", "plan", "auto", "acceptEdits", ""}
+
+
 def _is_active_claude_scratch_target(cands, config_dir=None):
-    """Allow Claude Code's own `<active_CLAUDE_CONFIG_DIR>/plans/**` and `projects/*/memory/**` files.
-
-    Every resolved candidate (logical + realpath) must sit inside the active profile's `plans/` or
-    `projects/<id>/memory/` subtree, so symlinks to `guard.json`, `settings.json`, or another
-    `~/.claude-*` profile remain denied.
-    """
-    if not cands:
-        return False
-    active_cdir = unwrap.norm_path(config_dir or unwrap.default_config_dir())
-    if not active_cdir:
-        return False
-    plans_prefix = active_cdir + "/plans/"
-    mem_re = re.compile(r"^" + re.escape(active_cdir) + r"/projects/[^/]+/memory/.+$")
-    for cand in cands:
-        if not (cand.startswith(plans_prefix) or mem_re.match(cand)):
-            return False
-    return True
+    return unwrap._is_active_claude_scratch_target(cands, config_dir=config_dir)
 
 
-def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None):
-    """Enforce self-protection, protectedPaths, protectedVolumes, and steering-file `ask` on direct file edits."""
+def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None, branch_of=None):
+    """Enforce self-protection, repo_protected_paths `ask`, and segmented steering-file rules on direct file edits."""
     targets = extract_tool_target_paths(tool_name, tool_input)
     verdict = (None, "")
 
     active_cdir = unwrap.norm_path(config_dir or unwrap.default_config_dir())
+    ssh_known = unwrap.norm_path(os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts"))
+    protected_branches = PROTECTED | (set(cfg.protected_branches) if cfg else set())
 
     for raw_target in targets:
         cands = unwrap.norm_real_paths(raw_target, cwd=cwd)
@@ -741,78 +739,57 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None):
             if not active_scratch:
                 if active_cdir and unwrap.is_under(cand, active_cdir):
                     return "deny", f"Blocked: `{tool_name}` targets active CLAUDE_CONFIG_DIR ({active_cdir})."
-                sys_hit = unwrap._matches_always_protected(raw_target, cand)
-                if sys_hit:
-                    return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
+                if cand == ssh_known:
+                    verdict = _pick_stricter(
+                        verdict,
+                        ("ask", f"`{tool_name}` modifies ~/.ssh/known_hosts; confirm before modifying SSH known hosts."),
+                    )
+                else:
+                    sys_hit = unwrap._matches_always_protected(raw_target, cand)
+                    if sys_hit:
+                        return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
             for nap in cfg.no_access_paths:
                 if unwrap._matches_nap_entry(cand, nap):
                     return (
                         "deny",
                         f"Blocked (noAccessPaths): `{tool_name}` target '{raw_target}' resolves inside restricted path ({nap}).",
                     )
-            for vol in cfg.protected_volumes:
-                if unwrap.is_under(cand, vol.root):
-                    if not any(unwrap.is_under(cand, allowed) for allowed in vol.allow_move_into):
-                        return (
-                            "deny",
-                            f"Blocked: `{tool_name}` targets protected volume '{vol.label}' ({vol.root}) outside configured allowMoveInto folders.",
-                        )
-            if not active_scratch:
-                for mp in cfg.machine_protected_paths:
-                    if unwrap.is_under(cand, mp):
-                        return "deny", f"Blocked: `{tool_name}` targets protected path ({mp})."
             for rp in cfg.repo_protected_paths:
                 if unwrap.is_under(cand, rp):
-                    return "deny", f"Blocked: `{tool_name}` targets repo-protected path ({rp})."
+                    verdict = _pick_stricter(
+                        verdict,
+                        ("ask", f"`{tool_name}` modifies repo-protected path ({rp}). Approve only if you asked for this edit."),
+                    )
 
         if active_scratch:
             continue
 
-        for cand in cands:
-            base = unwrap.basename_lower(cand)
-            if base in STEERING_BASENAMES:
-                verdict = _pick_stricter(
-                    verdict,
-                    (
-                        "ask",
-                        f"Editing `{base}` modifies agent instructions or MCP configuration and needs a person's yes in this conversation.",
-                    ),
-                )
-                continue
-
-            cleaned = unwrap._expand_home_vars(unwrap._strip_flag_prefix(raw_target))
-            fs_target = unwrap.to_windows(cleaned)
-            if not unwrap.absolute(fs_target) and cwd:
-                fs_target = os.path.join(unwrap.to_windows(cwd), fs_target)
-            if os.path.isabs(fs_target):
-                try:
-                    real_target = os.path.realpath(fs_target)
-                except Exception:
-                    real_target = fs_target
-                target_repo_root = unwrap.norm_path(unwrap.find_repo_root(os.path.dirname(real_target)))
-            else:
-                target_repo_root = ""
-            eff_root = target_repo_root or unwrap.norm_path(cfg.repo_root or cwd)
-
-            in_repo_claude = bool(eff_root and unwrap.is_under(cand, eff_root + "/.claude"))
-            in_repo_workflows = bool(eff_root and unwrap.is_under(cand, eff_root + "/.github/workflows"))
-            if not target_repo_root and "/.claude/worktrees/" not in (cand + "/"):
-                if re.search(r"/(?:\.claude|\.github/workflows)(?:/|$)", cand):
-                    in_repo_claude = True
-            if in_repo_claude or in_repo_workflows:
-                area = ".github/workflows/" if in_repo_workflows else ".claude/"
-                verdict = _pick_stricter(
-                    verdict,
-                    (
-                        "ask",
-                        f"Editing `{area}` modifies repository harness or workflow configuration and needs a person's yes in this conversation.",
-                    ),
-                )
+        tier, area, eff_root_fs = unwrap.classify_repo_steering_path(raw_target, cwd, cfg)
+        if tier == "always_ask":
+            verdict = _pick_stricter(
+                verdict,
+                (
+                    "ask",
+                    f"Editing `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes in this conversation.",
+                ),
+            )
+        elif tier == "branch_prose":
+            is_wt = unwrap._is_git_worktree(eff_root_fs, cfg) if eff_root_fs else False
+            if not is_wt:
+                br = branch_of(eff_root_fs) if branch_of is not None else unwrap._read_git_head_branch(eff_root_fs)
+                if not br or br in protected_branches:
+                    verdict = _pick_stricter(
+                        verdict,
+                        (
+                            "ask",
+                            f"Editing `{area}` on a protected or detached primary branch modifies agent instructions and needs a person's yes in this conversation.",
+                        ),
+                    )
 
     return verdict
 
 
-def decide(event, branch_of=current_branch, config=None):
+def decide(event, branch_of=None, config=None):
     tool = event.get("tool_name") or ""
     tool_input = event.get("tool_input") or {}
     cwd = event.get("cwd") or os.getcwd()
@@ -848,22 +825,22 @@ def decide(event, branch_of=current_branch, config=None):
             return sr_dec, sr_reason
 
     decision, reason = None, ""
-    if tool in ("Read", "Glob", "Grep", "LS"):
+    if tool in READ_ONLY_TOOLS:
         decision, reason = None, ""
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
-        decision, reason = file_edit_decision(tool, tool_input, cwd, cfg)
+        decision, reason = file_edit_decision(tool, tool_input, cwd, cfg, branch_of=branch_of)
     elif tool.startswith("mcp__"):
-        decision, reason = mcp_decision(tool, tool_input)
+        decision, reason = mcp_decision(tool, tool_input, config=cfg)
     elif tool in ("Bash", "PowerShell"):
         decision, reason = shell_decision(
             str(tool_input.get("command") or ""),
             cwd,
-            branch_of=branch_of,
+            branch_of=branch_of if branch_of is not None else current_branch,
             config=cfg,
         )
 
     perm_mode = str(event.get("permission_mode") or "").strip()
-    if decision == "ask" and perm_mode not in ("default", "plan", "auto", ""):
+    if decision == "ask" and perm_mode not in INTERACTIVE_PERMISSION_MODES:
         decision = "deny"
         reason = f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}"
 
@@ -884,34 +861,76 @@ def _emit_decision(decision, reason):
     )
 
 
-def _should_fail_closed():
+def _should_fail_closed(config_dir=None):
     if os.environ.get("STEWARDS_FAIL_CLOSED") == "1":
         return True
     try:
-        guard_json = os.path.join(unwrap.default_config_dir(), "guard.json")
-        return os.path.isfile(guard_json)
+        cdir = config_dir or unwrap.default_config_dir()
+        guard_json = os.path.join(cdir, "guard.json")
+        if not os.path.isfile(guard_json):
+            return False
+        with open(guard_json, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return True
+        raw_nap = data.get("noAccessPaths")
+        if raw_nap is not None and (not isinstance(raw_nap, list) or len(raw_nap) > 0):
+            return True
+        if "allowedLanes" in data:
+            return True
+        return False
     except Exception:
         return True
 
 
+def _emit_fallback(reason, raw_stdin="", config_dir=None):
+    if _should_fail_closed(config_dir=config_dir):
+        _emit_decision("deny", reason)
+        return
+    sys.stderr.write(f"team-harness guard warning (fallback): {reason}\n")
+    event = None
+    try:
+        if raw_stdin and raw_stdin.strip():
+            parsed = json.loads(raw_stdin)
+            if isinstance(parsed, dict):
+                event = parsed
+    except Exception:
+        event = None
+    if not event:
+        _emit_decision("deny", reason)
+        return
+    tool_name = str(event.get("tool_name") or "")
+    if tool_name in READ_ONLY_TOOLS:
+        return
+    perm_mode = str(event.get("permission_mode") or "").strip()
+    if perm_mode in INTERACTIVE_PERMISSION_MODES:
+        _emit_decision("ask", f"Guard fallback ({reason}). Approve only if you asked for this action.")
+    else:
+        _emit_decision("deny", f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}")
+
+
 def main():
+    raw_stdin = ""
+    try:
+        raw_stdin = sys.stdin.read()
+    except Exception:
+        raw_stdin = ""
     if sys.version_info < (3, 9):
-        _emit_decision(
-            "deny",
+        _emit_fallback(
             f"Blocked (fail-closed): Python {sys.version_info[0]}.{sys.version_info[1]} is below required 3.9.",
+            raw_stdin=raw_stdin,
         )
         return 0
     try:
-        event = json.load(sys.stdin)
+        event = json.loads(raw_stdin)
         if not isinstance(event, dict):
             raise ValueError("PreToolUse payload must be a JSON object")
         decision, reason = decide(event)
     except Exception as exc:
-        if _should_fail_closed():
-            _emit_decision(
-                "deny",
-                f"Blocked (fail-closed): PreToolUse guard encountered an error ({type(exc).__name__}).",
-            )
+        _emit_fallback(
+            f"Blocked (fail-closed): PreToolUse guard encountered an error ({type(exc).__name__}).",
+            raw_stdin=raw_stdin,
+        )
         return 0
     if decision:
         _emit_decision(decision, reason)

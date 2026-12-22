@@ -8,7 +8,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 | Plugin | Version | License | What it provides |
 |---|---|---|---|
-| **`team-harness`** | `0.6.1` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json`/lane diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), cross-platform fail-closed hook bootstrap (`run_hook.mjs`), and Windows-hardened `PreToolUse` action, lane-isolation, `noAccessPaths`, file-edit, & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
+| **`team-harness`** | `0.6.2` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json`/lane diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), cross-platform Node hook bootstrap (`run_hook.mjs`), and Windows-hardened `PreToolUse` action, lane-isolation, `noAccessPaths`, file-edit, & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
 | **`skill-shell-guard`** | `0.1.0` | Apache-2.0 | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
 | **`ambition-kit`** | `0.6.0` | Apache-2.0 | `kickoff-and-red-team` skill: a short kickoff brief (the job behind the request, a measurable target, what is computed vs judged vs approved, unfamiliar-domain constraints) and one adversarial review before handoff; `templates/kickoff-rubric.md` and `templates/decision-tape.md`. |
 | **`doc-deliverables`** | `0.5.1` | Apache-2.0 | Dedicated `docx`, `xlsx`, `pdf` (`FORMS.md`, `REFERENCE.md`), and `writing-two-pass` (Diagnose -> Reconstruct with deterministic fact-preservation and edit-distance checks via `validate_prose.py`) authoring/QA skills adapted for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
@@ -38,7 +38,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
    }
    ```
 
-3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels (`allowMoveInto` keeps approved archive moves working), protected paths, and shared checkouts.
+3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels, protected paths, shared checkouts, optional `safeMcpTools` (`tool@server_key`), and optional `ghAccountByOwner`. Moves, renames, and direct edits on protected volumes and machine-protected paths are allowed; deletes prompt (`ask`), and moves touching Windows drive roots (`C:\`), `C:/Windows`, or `Program Files` prompt (`ask`). Legacy `allowMoveInto` is deprecated (still parsed for compatibility). Optional multi-org isolation keys (`noAccessPaths`, `allowedLanes`, `laneRoots`) are omitted from `guard.json.example` by default (omitting `allowedLanes` disables lane checks; `"allowedLanes": []` intentionally locks a default profile).
 4. For optional repo-owned protected paths with an explicit override token, add `.claude/guard-paths.json`:
 
    ```json
@@ -50,7 +50,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 ## Windows & Teammate Notes
 
-- `team-harness` runs hooks through a zero-dependency Node.js bootstrap (`plugins/team-harness/scripts/run_hook.mjs`) that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), keeps `SessionStart` warning-only, and fails closed (`deny`) on `PreToolUse` if Python 3.9+ is missing, `guard.json` is malformed, or a guard script exits non-zero.
+- `team-harness` runs hooks through a zero-dependency Node.js bootstrap (`plugins/team-harness/scripts/run_hook.mjs`) that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), keeps `SessionStart` warning-only, fails closed (`deny`) on `PreToolUse` when `STEWARDS_FAIL_CLOSED=1`, `--agy`, or `guard.json` configures `noAccessPaths`/`allowedLanes`/invalid JSON, and otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in non-interactive modes) on mutating/MCP tools.
 - Run `python plugins/team-harness/scripts/check_python_env.py` (or let `SessionStart` warn automatically) to verify `python` resolves to a real Python 3.9+ interpreter (not `WindowsApps`) and `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` is configured.
 - Only enable `skill-shell-guard@stewards-market` on Claude Code `v2.1.332+`.
 

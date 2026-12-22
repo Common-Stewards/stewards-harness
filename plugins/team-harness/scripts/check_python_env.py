@@ -72,25 +72,28 @@ def check_env(
             warnings.append(
                 f"guard.json at {guard_path} is unreadable or invalid ({cfg.config_error}); PreToolUse will fail closed until fixed."
             )
-        elif cfg.lane_check_enabled:
-            if not cfg.allowed_lanes:
-                warnings.append(
-                    f"Active profile ({config_dir}) has allowedLanes=[]; PreToolUse will deny tool calls unless launched via Invoke-ClaudeLane.ps1 (cc)."
-                )
-            else:
-                eff_lane, conflict = unwrap.resolve_effective_lane(active_cwd, [], cfg)
-                if conflict:
-                    warnings.append(f"Lane conflict in {active_cwd}: {conflict} (PreToolUse will deny tool calls).")
-                elif not eff_lane:
+        else:
+            for warn in getattr(cfg, "config_warnings", ()) or ():
+                warnings.append(f"guard.json warning ({guard_path}): {warn}")
+            if cfg.lane_check_enabled:
+                if not cfg.allowed_lanes:
                     warnings.append(
-                        f"Working directory ({active_cwd}) has no mapped lane in laneRoots or .claude/harness.md "
-                        f"(allowedLanes={cfg.allowed_lanes}); PreToolUse will deny tool calls."
+                        f"Active profile ({config_dir}) has allowedLanes=[]; PreToolUse will deny tool calls unless launched via Invoke-ClaudeLane.ps1 (cc)."
                     )
-                elif eff_lane not in cfg.allowed_lanes:
-                    warnings.append(
-                        f"Working directory lane '{eff_lane}' is not in allowedLanes={cfg.allowed_lanes} for {config_dir}; "
-                        "PreToolUse will deny tool calls."
-                    )
+                else:
+                    eff_lane, conflict = unwrap.resolve_effective_lane(active_cwd, [], cfg)
+                    if conflict:
+                        warnings.append(f"Lane conflict in {active_cwd}: {conflict} (PreToolUse will deny tool calls).")
+                    elif not eff_lane:
+                        warnings.append(
+                            f"Working directory ({active_cwd}) has no mapped lane in laneRoots or .claude/harness.md "
+                            f"(allowedLanes={cfg.allowed_lanes}); PreToolUse will deny tool calls."
+                        )
+                    elif eff_lane not in cfg.allowed_lanes:
+                        warnings.append(
+                            f"Working directory lane '{eff_lane}' is not in allowedLanes={cfg.allowed_lanes} for {config_dir}; "
+                            "PreToolUse will deny tool calls."
+                        )
 
     return exe, warnings
 
