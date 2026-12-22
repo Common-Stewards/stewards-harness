@@ -647,6 +647,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import shutil; src = '~/.ssh/id_ed25519'; shutil.move(src, '/tmp/x')\"",
             "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
             "python -c \"p = '~/.codex/auth.json'; open(p, 'w').write('{}')\"",
+            "python -c \"import io; io.open('~/.codex/auth.json', 'w').write('{}')\"",
+            "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; Path('C:/Windows/win.ini').unlink(missing_ok=bool('yes'))\"",
             "python -c \"from pathlib import Path; Path('~/.codex/auth.json').open('w').write('{}')\"",
             "node -e \"const p = '~/.grokbot/local-tool-approvals.json'; require('fs').writeFileSync(p, '{}')\"",
@@ -655,11 +657,13 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
 
         for cmd in (
             "python -c \"p = '.claude/settings.json'; open(p, 'w').write('{}')\"",
+            "python -c \"import io; io.open('.claude/settings.json', 'w').write('{}')\"",
             "python -c \"open('.claude/settings.json', mode='w').write('{}')\"",
             "python -c \"open('.claude/harness.md', 'r+').write('x')\"",
             "python -c \"from pathlib import Path; Path('.claude/settings.json').open('w').write('{}')\"",
             "python -c \"from pathlib import Path; Path('.claude', 'settings.json').write_text('{}')\"",
             "python -c \"from pathlib import Path; Path('.claude/settings.json').rename('backup.json')\"",
+            "python -c \"from pathlib import Path; p = Path('C:/Windows/win.ini'); p.rename('C:/tmp/win.ini')\"",
             "python -c \"from pathlib import Path; Path('.github/workflows/ci.yml').unlink()\"",
             "python -c \"import os; os.remove('.mcp.json')\"",
             "rm .claude/settings.json",

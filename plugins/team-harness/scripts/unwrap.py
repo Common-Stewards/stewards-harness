@@ -2683,7 +2683,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
 
 _PURE_STR_LIT_RE = re.compile(r"""^\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")\s*$""")
 _VAR_ASSIGN_RE = re.compile(
-    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
+    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:(?:pathlib\.)?Path\s*\(\s*)?[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
 )
 
 
@@ -2846,7 +2846,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     fs_move_open_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\("
     )
-    py_open_re = re.compile(r"(?<!\.)\bopen\s*\(")
+    py_open_re = re.compile(r"(?:(?<!\.)|\bio\.)\bopen\s*\(")
     path_write_re = re.compile(r"\bPath\s*\(")
     path_chain_method_re = re.compile(r"\s*\.\s*(write_text|write_bytes|open|rename|replace|unlink|rmdir)\s*\(")
     js_write_re = re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(")
@@ -3019,10 +3019,20 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     call_args = _split_top_level_args(arg_str)
                     vmap = _var_map_before(assigns, pos)
                     if len(call_args) < 2:
-                        mv_srcs = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re) if call_args else list(all_lits)
-                        verdict = _check_move_pair(
-                            mv_srcs, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
-                        )
+                        m_recv = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", code[:pos])
+                        recv_name = m_recv.group(1) if m_recv else ""
+                        mv_srcs = list(vmap[recv_name]) if recv_name and recv_name in vmap else list(all_lits)
+                        mv_dsts = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re) if call_args else [""]
+                        verdict = (None, "")
+                        for dst_cand in mv_dsts or [""]:
+                            v_pair = _check_move_pair(
+                                mv_srcs, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                            )
+                            if v_pair[0] == "deny":
+                                verdict = v_pair
+                                break
+                            if v_pair[0] == "ask" and not verdict[0]:
+                                verdict = v_pair
                     else:
                         mv_srcs = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re)
                         mv_dsts = _resolve_call_arg_targets(call_args[1], vmap, all_lits, lit_re)
