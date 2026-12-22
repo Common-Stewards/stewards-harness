@@ -2527,18 +2527,22 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 pipe_gci_targets = []
             continue
 
-        # .NET static File/Directory Delete, Move, Copy, or Write calls in PowerShell (balanced parens for paths like Program Files (x86))
+        # .NET static File/Directory Delete, Move, Copy, or Write calls in PowerShell (balanced parens for paths like Program Files (x86), backslash is literal in PS)
         dotnet_io_re = re.compile(
             r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move|Copy|WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines)\s*\(",
             re.I,
         )
-        for pos, arg_str in _iter_call_args(seg, dotnet_io_re):
+        for pos, arg_str in _iter_call_args(seg, dotnet_io_re, backslash_escapes=False):
             m = dotnet_io_re.match(seg, pos)
             if not m:
                 continue
             io_type = m.group(1)
             io_op = m.group(2).lower()
-            args = [a.strip().strip('"').strip("'") for a in _split_top_level_args(arg_str) if a.strip()]
+            args = [
+                a.strip().strip('"').strip("'")
+                for a in _split_top_level_args(arg_str, backslash_escapes=False)
+                if a.strip()
+            ]
             if io_op == "move":
                 sources = args[:-1] if len(args) >= 2 else args
                 dest = args[-1] if len(args) >= 2 else ""
@@ -2879,11 +2883,11 @@ def _var_map_before(assigns, call_pos):
     return _var_state_before(assigns, call_pos)[0]
 
 
-def _iter_call_args(code, open_paren_re):
+def _iter_call_args(code, open_paren_re, backslash_escapes=True):
     """Yield `(match_start, arg_str)` for every balanced `callee(...)` call matching `open_paren_re`.
 
     `open_paren_re` must end at the opening `(` of the call; nested parentheses and quoted strings
-    are scanned to arbitrary depth.
+    are scanned to arbitrary depth. Set `backslash_escapes=False` for PowerShell strings.
     """
     n = len(code)
     for m in open_paren_re.finditer(code):
@@ -2894,10 +2898,16 @@ def _iter_call_args(code, open_paren_re):
         while i < n and depth > 0:
             ch = code[i]
             if quote:
-                if ch == "\\" and i + 1 < n:
+                if backslash_escapes and ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if not backslash_escapes and quote == '"' and ch == "`" and i + 1 < n:
                     i += 2
                     continue
                 if ch == quote:
+                    if not backslash_escapes and i + 1 < n and code[i + 1] == quote:
+                        i += 2
+                        continue
                     quote = None
             else:
                 if ch in ("'", '"'):
@@ -2984,7 +2994,7 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
     return resolved if resolved else list(all_lits)
 
 
-def _split_top_level_args(arg_str):
+def _split_top_level_args(arg_str, backslash_escapes=True):
     """Split a call's argument string on top-level commas, respecting quotes and nested brackets."""
     args = []
     buf = []
@@ -2996,11 +3006,19 @@ def _split_top_level_args(arg_str):
         ch = arg_str[i]
         if quote:
             buf.append(ch)
-            if ch == "\\" and i + 1 < n:
+            if backslash_escapes and ch == "\\" and i + 1 < n:
+                buf.append(arg_str[i + 1])
+                i += 2
+                continue
+            if not backslash_escapes and quote == '"' and ch == "`" and i + 1 < n:
                 buf.append(arg_str[i + 1])
                 i += 2
                 continue
             if ch == quote:
+                if not backslash_escapes and i + 1 < n and arg_str[i + 1] == quote:
+                    buf.append(arg_str[i + 1])
+                    i += 2
+                    continue
                 quote = None
         else:
             if ch in ("'", '"'):
@@ -3036,6 +3054,27 @@ def _ast_dotted_name(node, aliases=None):
     return ""
 
 
+def _join_path_parts(parts):
+    """Join path components honoring absolute-path replacement semantics (like `os.path.join` / `Path`)."""
+    acc = []
+    for raw in parts:
+        if not raw:
+            continue
+        p = raw.replace("\\", "/")
+        if absolute(p) or p.startswith("~"):
+            acc = [p.rstrip("/") if p not in ("/",) and not re.fullmatch(r"[A-Za-z]:/", p) else p]
+        else:
+            clean = p.strip("/")
+            if clean:
+                acc.append(clean)
+    if not acc:
+        return ""
+    if len(acc) == 1:
+        return acc[0]
+    head = acc[0].rstrip("/") if acc[0] != "/" else ""
+    return head + "/" + "/".join(acc[1:])
+
+
 def _ast_eval_path(node, env, aliases=None, cwd=""):
     """Evaluate a Python AST path expression to `(str_or_None, is_path_bool)`."""
     if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
@@ -3046,9 +3085,7 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
         lv, lp = _ast_eval_path(node.left, env, aliases=aliases, cwd=cwd)
         rv, rp = _ast_eval_path(node.right, env, aliases=aliases, cwd=cwd)
         if lv is not None and rv is not None and (lp or rp):
-            left_clean = lv.rstrip("/\\")
-            right_clean = rv.lstrip("/\\")
-            return f"{left_clean}/{right_clean}", True
+            return _join_path_parts([lv, rv]), True
         return None, bool(lp or rp)
     if isinstance(node, ast.Attribute) and node.attr == "parent":
         rv, rp = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
@@ -3064,8 +3101,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
                 if av is None:
                     return None, True
-                parts.append(av.rstrip("/\\"))
-            return ("/".join(parts) if parts else "."), True
+                parts.append(av)
+            return (_join_path_parts(parts) if parts else "."), True
         if cname in ("Path.home", "pathlib.Path.home"):
             return "~", True
         if cname in ("Path.cwd", "pathlib.Path.cwd"):
@@ -3078,8 +3115,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
                 if av is None:
                     return None, False
-                parts.append(av.rstrip("/\\"))
-            return ("/".join(parts) if parts else None), False
+                parts.append(av)
+            return (_join_path_parts(parts) if parts else None), False
         if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
             av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
             return av, False
@@ -3090,13 +3127,13 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 rv, rp = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
                 if rv is None:
                     return None, True
-                parts = [rv.rstrip("/\\")]
+                parts = [rv]
                 for a in node.args:
                     av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
                     if av is None:
                         return None, True
-                    parts.append(av.strip("/\\"))
-                return "/".join(parts), True
+                    parts.append(av)
+                return _join_path_parts(parts), True
             if node.func.attr == "with_name" and node.args:
                 rv, rp = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
                 av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
