@@ -306,14 +306,44 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertEqual(len(cl_hi), 1)
         self.assertEqual(cl_hi[0]["cmd"][cl_hi[0]["cmd"].index("--model") + 1], "opus")
 
-        # 4. Pinned --validator-model sonnet disables auto-escalation
+        # 4. Pinned --validator-model sonnet disables auto-escalation and routes low-confidence/escalate READY to NEEDS_OWNER
         res_pin, calls_pin = self._run_with_mocks(
             ["9", "--repo", "example-org/example-repo", "--author", "antigravity", "--validator-model", "sonnet"],
-            validator_verdict=_verdict(verdict="NEEDS_OWNER", confidence="low", escalate=True),
+            validator_verdict=_verdict(verdict="READY", confidence="low", escalate=True),
         )
         self.assertEqual(res_pin["exit_code"], 2)
+        self.assertEqual(res_pin["reason_code"], "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE")
         self.assertFalse(res_pin["escalated"])
         self.assertEqual(len([c for c in calls_pin if c["cmd"][0].endswith("claude.exe")]), 1)
+
+        # 5. Final low-confidence/escalate READY from Gemini or direct Opus pauses with NEEDS_OWNER (exit 2)
+        res_gem_low, _ = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo"],
+            extra_env={"CLAUDECODE": "1"},
+            validator_verdict=_verdict(verdict="READY", confidence="low", escalate=False),
+        )
+        self.assertEqual(res_gem_low["exit_code"], 2)
+        self.assertEqual(res_gem_low["reason_code"], "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE")
+
+        res_opus_esc, _ = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--author", "antigravity"],
+            diff_stdout=big_diff,
+            validator_verdict=_verdict(verdict="READY", confidence="high", escalate=True),
+        )
+        self.assertEqual(res_opus_esc["exit_code"], 2)
+        self.assertEqual(res_opus_esc["reason_code"], "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE")
+
+        # 6. Missing required 'confidence' or 'escalate' fields fail closed with INVALID_VALIDATOR_OUTPUT (exit 4)
+        for missing_key in ("confidence", "escalate"):
+            bad_v = _verdict()
+            bad_v.pop(missing_key)
+            res_miss, _ = self._run_with_mocks(
+                ["9", "--repo", "example-org/example-repo"],
+                extra_env={"CLAUDECODE": "1"},
+                validator_verdict=bad_v,
+            )
+            self.assertEqual(res_miss["exit_code"], 4, missing_key)
+            self.assertEqual(res_miss["reason_code"], "INVALID_VALIDATOR_OUTPUT", missing_key)
 
     def test_max_rounds_guardrail_and_bounded_telemetry_rotation(self):
         with tempfile.TemporaryDirectory() as cfg_dir:

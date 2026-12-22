@@ -634,10 +634,14 @@ def _validate_verdict_payload(obj, expected_sha):
     summary = obj.get("summary")
     if not isinstance(summary, str):
         return None, "Validator 'summary' must be a string."
-    confidence = obj.get("confidence", "high")
+    if "confidence" not in obj:
+        return None, "Validator output missing required 'confidence' field."
+    confidence = obj.get("confidence")
     if confidence not in ("high", "low"):
         return None, f"Validator returned invalid confidence '{confidence}'."
-    escalate = obj.get("escalate", False)
+    if "escalate" not in obj:
+        return None, "Validator output missing required 'escalate' field."
+    escalate = obj.get("escalate")
     if not isinstance(escalate, bool):
         return None, "Validator 'escalate' must be a boolean."
     return {
@@ -1272,6 +1276,30 @@ def run_gatekeeper(args):
             blockers=verdict_obj["blockers"],
             matched_owner_paths=matched_owner_paths,
             summary=verdict_obj["summary"],
+            dry_run=args.dry_run,
+        )
+
+    if (verdict_obj.get("confidence") == "low" or verdict_obj.get("escalate")) and not args.owner_approved:
+        _log_run("NEEDS_OWNER", "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE", verdict_obj)
+        return _make_result(
+            "NEEDS_OWNER",
+            EXIT_NEEDS_OWNER,
+            "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE",
+            repo,
+            pr_num,
+            sha=head_sha,
+            author=resolved_author,
+            validator=validator_name,
+            validator_model=active_model,
+            risk_tier=risk_tier,
+            escalated=escalated,
+            max_diff_bytes=max_diff_bytes,
+            blockers=verdict_obj["blockers"],
+            matched_owner_paths=matched_owner_paths,
+            summary=(
+                f"Final {validator_name} ({active_model or 'default'}) verdict signaled low confidence or escalation; "
+                f"owner review required. Summary: {verdict_obj['summary']}"
+            ),
             dry_run=args.dry_run,
         )
 
