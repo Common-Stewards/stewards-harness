@@ -373,9 +373,12 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                     else:
                         seen_nap = set()
                         for raw_p in raw_nap:
-                            if not raw_p:
-                                continue
-                            s_raw = str(raw_p).strip()
+                            if not isinstance(raw_p, str) or not raw_p.strip():
+                                cfg.config_error = (
+                                    f"Invalid noAccessPaths entry in {guard_json}: expected non-empty string"
+                                )
+                                break
+                            s_raw = raw_p.strip()
                             if "*" in s_raw:
                                 p_norm = norm_path(_expand_home_vars(s_raw))
                                 if p_norm and p_norm not in seen_nap:
@@ -3107,9 +3110,11 @@ def _join_path_parts(parts):
     if not acc:
         return ""
     if len(acc) == 1:
-        return acc[0]
-    head = acc[0].rstrip("/") if acc[0] != "/" else ""
-    return head + "/" + "/".join(acc[1:])
+        res = acc[0]
+    else:
+        head = acc[0].rstrip("/") if acc[0] != "/" else ""
+        res = head + "/" + "/".join(acc[1:])
+    return res if len(res) <= 4096 else ""
 
 
 def _ast_eval_path(node, env, aliases=None, cwd=""):
@@ -3122,7 +3127,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
         lv, lp = _ast_eval_path(node.left, env, aliases=aliases, cwd=cwd)
         rv, rp = _ast_eval_path(node.right, env, aliases=aliases, cwd=cwd)
         if lv is not None and rv is not None and (lp or rp):
-            return _join_path_parts([lv, rv]), True
+            joined = _join_path_parts([lv, rv])
+            return (joined if joined else None), True
         return None, bool(lp or rp)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         lv, lp = _ast_eval_path(node.left, env, aliases=aliases, cwd=cwd)
@@ -3168,7 +3174,10 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 if av is None:
                     return None, True
                 parts.append(av)
-            return (_join_path_parts(parts) if parts else "."), True
+            if not parts:
+                return ".", True
+            joined = _join_path_parts(parts)
+            return (joined if joined else None), True
         if cname in ("Path.home", "pathlib.Path.home"):
             return "~", True
         if cname in ("Path.cwd", "pathlib.Path.cwd"):
@@ -3182,7 +3191,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 if av is None:
                     return None, False
                 parts.append(av)
-            return (_join_path_parts(parts) if parts else None), False
+            joined = _join_path_parts(parts) if parts else ""
+            return (joined if joined else None), False
         if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
             av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
             return av, False
@@ -3199,7 +3209,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                     if av is None:
                         return None, True
                     parts.append(av)
-                return _join_path_parts(parts), True
+                joined = _join_path_parts(parts)
+                return (joined if joined else None), True
             if node.func.attr == "with_name" and node.args:
                 rv, rp = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
                 av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
@@ -3559,7 +3570,60 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
     return True, (verdict[0], verdict[1])
 
 
-def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", branch_of=None):
+def _resolve_snippet_cwds(all_cmds, snippets, cwd):
+    """Map each `(lang, code)` snippet in `snippets` to the `cd`-tracked working directory active at its invocation."""
+    if not snippets:
+        return []
+    default_cwd = cwd or ""
+    if not all_cmds:
+        return [default_cwd for _ in snippets]
+    # Walk all_cmds in execution order tracking `cd`/`pushd`/`Set-Location`, matching inline interpreter segments
+    found = []
+    for cmd in all_cmds:
+        folder = to_windows(default_cwd) if default_cwd else ""
+        for seg, _ in iter_expanded_segments(cmd):
+            tokens = strip_command_prefixes(tokenize_cmd(seg))
+            if not tokens:
+                continue
+            head = basename_lower(tokens[0])
+            if head in ("cd", "pushd", "set-location", "sl") and len(tokens) > 1:
+                tgt = _expand_home_vars(_strip_flag_prefix(tokens[-1]))
+                if tgt and not tgt.startswith(("$", "%")):
+                    win_tgt = to_windows(tgt)
+                    folder = win_tgt if (absolute(win_tgt) or not folder) else os.path.join(folder, win_tgt)
+                continue
+            seg_code = None
+            if _is_python_bin(head):
+                for idx in range(1, len(tokens) - 1):
+                    if tokens[idx] == "-c":
+                        seg_code = ("python", tokens[idx + 1])
+                        break
+            elif head in NODE_BINS:
+                for idx in range(1, len(tokens) - 1):
+                    if tokens[idx] in ("-e", "--eval", "-p", "--print"):
+                        seg_code = ("node", tokens[idx + 1])
+                        break
+            elif head in SCRIPT_BINS:
+                for idx in range(1, len(tokens) - 1):
+                    if tokens[idx] in ("-e", "-E"):
+                        seg_code = (head, tokens[idx + 1])
+                        break
+            if seg_code is not None:
+                found.append((seg_code, folder or default_cwd))
+    result = []
+    used = [False] * len(found)
+    for pair in snippets:
+        matched_dir = default_cwd
+        for idx, (fpair, fdir) in enumerate(found):
+            if not used[idx] and fpair == pair:
+                used[idx] = True
+                matched_dir = fdir
+                break
+        result.append(matched_dir)
+    return result
+
+
+def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", branch_of=None, all_cmds=None):
     """Inspect python/node/perl/ruby code for direct destructive FS, move, or strict-credential write calls."""
     fs_del_re = re.compile(
         r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink\s*\(|\brmdir\s*\(|"
@@ -3579,8 +3643,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     )
     open_call_re = re.compile(
         r"(?:(?<!\.)\bopen|\b(?:io|File|IO)\.open|\bfs\.(?:promises\.)?open(?:Sync)?|"
-        r"\brequire\s*\(\s*['\"](?:node:)?fs(?:/promises)?['\"]\s*\)\.(?:promises\.)?open(?:Sync)?|"
-        r"\.(?:promises\.open|openSync))\s*\("
+        r"\brequire\s*\(\s*['\"](?:node:)?fs(?:/promises)?['\"]\s*\)\.(?:promises\.)?open(?:Sync)?)\s*\("
     )
     path_write_re = re.compile(r"\bPath\s*\(")
     path_chain_method_re = re.compile(r"\s*\.\s*(write_text|write_bytes|open|rename|replace|unlink|rmdir)\s*\(")
@@ -3590,30 +3653,31 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     copy_open_re = re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(")
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
     pending_ask = (None, "")
+    snippet_cwds = _resolve_snippet_cwds(all_cmds, snippets, cwd)
 
-    def _check_write_targets(lang, target_lits):
-        nonlocal pending_ask
-        for lit in target_lits:
-            cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
-            if cred_verdict == "deny":
-                return (
-                    "deny",
-                    f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
-                )
-            if cred_verdict == "ask" and not pending_ask[0]:
-                pending_ask = (
-                    "ask",
-                    f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
-                )
-            tier, area = should_ask_steering_path(lit, cwd, config, branch_of=branch_of)
-            if tier and not pending_ask[0]:
-                pending_ask = ("ask", _steering_ask_message(tier, area, f"Inline `{lang}` write to"))
-        return None, ""
+    for (lang, code), snip_cwd in zip(snippets, snippet_cwds):
+        def _check_write_targets(lang, target_lits, _cwd=snip_cwd):
+            nonlocal pending_ask
+            for lit in target_lits:
+                cred_verdict, cred_hit = _matches_strict_cred_dir(lit, _cwd)
+                if cred_verdict == "deny":
+                    return (
+                        "deny",
+                        f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+                if cred_verdict == "ask" and not pending_ask[0]:
+                    pending_ask = (
+                        "ask",
+                        f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
+                    )
+                tier, area = should_ask_steering_path(lit, _cwd, config, branch_of=branch_of)
+                if tier and not pending_ask[0]:
+                    pending_ask = ("ask", _steering_ask_message(tier, area, f"Inline `{lang}` write to"))
+            return None, ""
 
-    for lang, code in snippets:
         if lang == "python":
             parsed_ok, py_verdict = _check_python_ast_snippet(
-                code, cwd, config, raw_original_command, branch_of, _check_write_targets
+                code, snip_cwd, config, raw_original_command, branch_of, _check_write_targets
             )
             if parsed_ok:
                 if py_verdict[0] == "deny":
@@ -3669,7 +3733,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     if v_w[0] == "deny":
                         return v_w
             elif method_name in ("unlink", "rmdir"):
-                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command, branch_of=branch_of)
+                v_d = _check_delete_targets(recv_targets, lang, snip_cwd, config, raw_original_command, branch_of=branch_of)
                 if v_d[0] == "deny":
                     return v_d
                 if v_d[0] == "ask" and not pending_ask[0]:
@@ -3682,7 +3746,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 )
                 for dst_cand in dst_targets or [""]:
                     v_m = _check_move_pair(
-                        recv_targets, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                        recv_targets, dst_cand, f"inline `{lang}`", snip_cwd, config, raw_original_command, branch_of=branch_of
                     )
                     if v_m[0] == "deny":
                         return v_m
@@ -3716,7 +3780,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                         return v_w
             elif method_name in ("unlink", "rmdir"):
                 path_handled_method_positions.add(m_vm.start(2))
-                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command, branch_of=branch_of)
+                v_d = _check_delete_targets(recv_targets, lang, snip_cwd, config, raw_original_command, branch_of=branch_of)
                 if v_d[0] == "deny":
                     return v_d
                 if v_d[0] == "ask" and not pending_ask[0]:
@@ -3729,7 +3793,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 )
                 for dst_cand in dst_targets or [""]:
                     v_m = _check_move_pair(
-                        recv_targets, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                        recv_targets, dst_cand, f"inline `{lang}`", snip_cwd, config, raw_original_command, branch_of=branch_of
                     )
                     if v_m[0] == "deny":
                         return v_m
@@ -3766,7 +3830,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 dsts = _resolve_call_arg_targets(call_args[1], vmap, all_lits, lit_re)
                 eff_dsts = []
                 for d in dsts:
-                    eff_dsts.extend(_effective_dest_paths(srcs, d, cwd))
+                    eff_dsts.extend(_effective_dest_paths(srcs, d, snip_cwd))
                 v_w = _check_write_targets(lang, eff_dsts)
             else:
                 v_w = _check_write_targets(
@@ -3802,7 +3866,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                                 continue
                             del_lits.extend(_resolve_call_arg_targets(ca, vmap, all_lits, lit_re))
             if del_lits:
-                verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command, branch_of=branch_of)
+                verdict = _check_delete_targets(del_lits, lang, snip_cwd, config, raw_original_command, branch_of=branch_of)
                 if verdict[0] == "deny":
                     return verdict
                 if verdict[0] == "ask" and not pending_ask[0]:
@@ -3815,7 +3879,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
             ]
             if not move_calls and not path_handled_method_positions:
                 verdict = _check_move_pair(
-                    all_lits, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                    all_lits, "", f"inline `{lang}`", snip_cwd, config, raw_original_command, branch_of=branch_of
                 )
                 if verdict[0] == "deny":
                     return verdict
@@ -3833,7 +3897,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                         verdict = (None, "")
                         for dst_cand in mv_dsts or [""]:
                             v_pair = _check_move_pair(
-                                mv_srcs, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                                mv_srcs, dst_cand, f"inline `{lang}`", snip_cwd, config, raw_original_command, branch_of=branch_of
                             )
                             if v_pair[0] == "deny":
                                 verdict = v_pair
@@ -3846,7 +3910,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                         verdict = (None, "")
                         for dst_cand in mv_dsts or [""]:
                             v_pair = _check_move_pair(
-                                mv_srcs, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                                mv_srcs, dst_cand, f"inline `{lang}`", snip_cwd, config, raw_original_command, branch_of=branch_of
                             )
                             if v_pair[0] == "deny":
                                 verdict = v_pair
@@ -4541,8 +4605,7 @@ def _extract_snippet_composed_paths(lang, code, cwd):
         except SyntaxError:
             tree = None
         if tree is not None:
-            aliases = {}
-            _MAX_CANDS = 16
+            _MAX_CANDS = 64
 
             def _dedup_vals(items):
                 out = []
@@ -4553,15 +4616,24 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                             break
                 return out
 
-            def _eval_multi(node, env_m):
+            def _dotted_names_multi(node, aliases_m):
+                if isinstance(node, ast.Name):
+                    targets = aliases_m.get(node.id)
+                    return list(targets) if targets else [node.id]
+                if isinstance(node, ast.Attribute):
+                    bases = _dotted_names_multi(node.value, aliases_m)
+                    return [f"{b}.{node.attr}" for b in bases if b]
+                return []
+
+            def _eval_multi(node, env_m, aliases_m):
                 if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
                     s = os.fsdecode(node.value)
                     return [(s, False)] if len(s) <= 4096 else []
                 if isinstance(node, ast.Name):
                     return list(env_m.get(node.id, ()))
                 if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-                    lvals = _eval_multi(node.left, env_m)
-                    rvals = _eval_multi(node.right, env_m)
+                    lvals = _eval_multi(node.left, env_m, aliases_m)
+                    rvals = _eval_multi(node.right, env_m, aliases_m)
                     out = []
                     for lv, lp in lvals:
                         for rv, rp in rvals:
@@ -4571,8 +4643,8 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                                     out.append((j, True))
                     return _dedup_vals(out)
                 if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-                    lvals = _eval_multi(node.left, env_m)
-                    rvals = _eval_multi(node.right, env_m)
+                    lvals = _eval_multi(node.left, env_m, aliases_m)
+                    rvals = _eval_multi(node.right, env_m, aliases_m)
                     out = []
                     for lv, lp in lvals:
                         for rv, rp in rvals:
@@ -4585,7 +4657,7 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                         if isinstance(v, ast.Constant) and isinstance(v.value, str):
                             nxt = [c + v.value for c in combos if len(c) + len(v.value) <= 4096]
                         elif isinstance(v, ast.FormattedValue):
-                            evs = _eval_multi(v.value, env_m)
+                            evs = _eval_multi(v.value, env_m, aliases_m)
                             nxt = [c + ev for c in combos for ev, _ in evs if len(c) + len(ev) <= 4096]
                         else:
                             return []
@@ -4595,7 +4667,7 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                     return [(c, False) for c in combos]
                 if isinstance(node, ast.Attribute) and node.attr == "parent":
                     out = []
-                    for rv, rp in _eval_multi(node.value, env_m):
+                    for rv, rp in _eval_multi(node.value, env_m, aliases_m):
                         if rv and rp:
                             clean = rv.replace("\\", "/")
                             if clean == "/" or re.fullmatch(r"[A-Za-z]:/?", clean):
@@ -4604,51 +4676,58 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                                 out.append((os.path.dirname(clean.rstrip("/")) or ".", True))
                     return _dedup_vals(out)
                 if isinstance(node, ast.Call):
-                    cname = _ast_dotted_name(node.func, aliases=aliases)
-                    if cname in ("Path.home", "pathlib.Path.home"):
-                        return [("~", True)]
-                    if cname in ("Path.cwd", "pathlib.Path.cwd"):
-                        return [(cwd or ".", True)]
-                    if cname in ("os.getcwd", "getcwd"):
-                        return [(cwd or ".", False)]
-                    if cname in (
-                        "Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath",
-                        "os.path.join", "posixpath.join", "ntpath.join", "join",
-                    ):
-                        is_p = cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath")
-                        if not node.args:
-                            return [(".", True)] if is_p else []
-                        seqs = [[]]
-                        for a in node.args:
-                            avs = _eval_multi(a, env_m)
-                            if not avs:
-                                return []
-                            seqs = [s + [av] for s in seqs for av, _ in avs][:_MAX_CANDS]
-                        out = []
-                        for s in seqs:
-                            j = _join_path_parts(s)
-                            if j and len(j) <= 4096:
-                                out.append((j, is_p))
-                        return _dedup_vals(out)
-                    if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
-                        return [(av, False) for av, _ in _eval_multi(node.args[0], env_m)]
+                    cnames = _dotted_names_multi(node.func, aliases_m)
+                    out_call = []
+                    for cname in cnames:
+                        if cname in ("Path.home", "pathlib.Path.home"):
+                            out_call.append(("~", True))
+                        elif cname in ("Path.cwd", "pathlib.Path.cwd"):
+                            out_call.append((cwd or ".", True))
+                        elif cname in ("os.getcwd", "getcwd"):
+                            out_call.append((cwd or ".", False))
+                        elif cname in (
+                            "Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath",
+                            "os.path.join", "posixpath.join", "ntpath.join", "join",
+                        ):
+                            is_p = cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath")
+                            if not node.args:
+                                if is_p:
+                                    out_call.append((".", True))
+                                continue
+                            seqs = [[]]
+                            ok_args = True
+                            for a in node.args:
+                                avs = _eval_multi(a, env_m, aliases_m)
+                                if not avs:
+                                    ok_args = False
+                                    break
+                                seqs = [s + [av] for s in seqs for av, _ in avs][:_MAX_CANDS]
+                            if ok_args:
+                                for s in seqs:
+                                    j = _join_path_parts(s)
+                                    if j and len(j) <= 4096:
+                                        out_call.append((j, is_p))
+                        elif cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
+                            out_call.extend((av, False) for av, _ in _eval_multi(node.args[0], env_m, aliases_m))
+                    if out_call:
+                        return _dedup_vals(out_call)
                     if isinstance(node.func, ast.Attribute):
                         if node.func.attr in ("expanduser", "resolve"):
-                            return _eval_multi(node.func.value, env_m)
+                            return _eval_multi(node.func.value, env_m, aliases_m)
                         if node.func.attr == "joinpath":
-                            rvs = _eval_multi(node.func.value, env_m)
+                            rvs = _eval_multi(node.func.value, env_m, aliases_m)
                             if not rvs:
                                 return []
                             seqs = [[rv] for rv, _ in rvs][:_MAX_CANDS]
                             for a in node.args:
-                                avs = _eval_multi(a, env_m)
+                                avs = _eval_multi(a, env_m, aliases_m)
                                 if not avs:
                                     return []
                                 seqs = [s + [av] for s in seqs for av, _ in avs][:_MAX_CANDS]
-                            return _dedup_vals([(_join_path_parts(s), True) for s in seqs if len(_join_path_parts(s)) <= 4096])
+                            return _dedup_vals([(_join_path_parts(s), True) for s in seqs if _join_path_parts(s)])
                         if node.func.attr == "with_name" and node.args:
-                            rvs = _eval_multi(node.func.value, env_m)
-                            avs = _eval_multi(node.args[0], env_m)
+                            rvs = _eval_multi(node.func.value, env_m, aliases_m)
+                            avs = _eval_multi(node.args[0], env_m, aliases_m)
                             out = []
                             for rv, rp in rvs:
                                 for av, _ in avs:
@@ -4660,24 +4739,24 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                             return _dedup_vals(out)
                 return []
 
-            def _scan_expr(expr, env_m):
+            def _scan_expr(expr, env_m, aliases_m):
                 if expr is None or isinstance(expr, ast.stmt):
                     return
                 if isinstance(expr, ast.expr):
-                    for val, _ in _eval_multi(expr, env_m):
+                    for val, _ in _eval_multi(expr, env_m, aliases_m):
                         _add(val)
                 for child in ast.iter_child_nodes(expr):
-                    _scan_expr(child, env_m)
+                    _scan_expr(child, env_m, aliases_m)
 
-            def _merge_envs(envs):
+            def _merge_maps(maps):
                 merged = {}
                 keys = set()
-                for e in envs:
-                    keys.update(e.keys())
+                for m in maps:
+                    keys.update(m.keys())
                 for k in keys:
                     combined = []
-                    for e in envs:
-                        for it in e.get(k, ()):
+                    for m in maps:
+                        for it in m.get(k, ()):
                             if it not in combined:
                                 combined.append(it)
                                 if len(combined) >= _MAX_CANDS:
@@ -4686,19 +4765,20 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                         merged[k] = combined
                 return merged
 
-            def _walk_stmts(stmts, env_m):
+            def _walk_stmts(stmts, env_m, aliases_m):
                 cur = {k: list(v) for k, v in env_m.items()}
+                cur_al = {k: list(v) for k, v in aliases_m.items()}
                 for st in stmts:
                     if isinstance(st, ast.Import):
                         for al in st.names:
-                            aliases[al.asname or al.name] = al.name
+                            cur_al[al.asname or al.name] = [al.name]
                     elif isinstance(st, ast.ImportFrom):
                         mod = st.module or ""
                         for al in st.names:
-                            aliases[al.asname or al.name] = f"{mod}.{al.name}" if mod else al.name
+                            cur_al[al.asname or al.name] = [f"{mod}.{al.name}" if mod else al.name]
                     elif isinstance(st, ast.Assign):
-                        _scan_expr(st.value, cur)
-                        vals = _eval_multi(st.value, cur)
+                        _scan_expr(st.value, cur, cur_al)
+                        vals = _eval_multi(st.value, cur, cur_al)
                         for tgt in st.targets:
                             if isinstance(tgt, ast.Name):
                                 if vals:
@@ -4707,46 +4787,58 @@ def _extract_snippet_composed_paths(lang, code, cwd):
                                     cur.pop(tgt.id, None)
                     elif isinstance(st, ast.AnnAssign):
                         if st.value is not None:
-                            _scan_expr(st.value, cur)
-                            vals = _eval_multi(st.value, cur)
+                            _scan_expr(st.value, cur, cur_al)
+                            vals = _eval_multi(st.value, cur, cur_al)
                             if isinstance(st.target, ast.Name):
                                 if vals:
                                     cur[st.target.id] = vals
                                 else:
                                     cur.pop(st.target.id, None)
                     elif isinstance(st, ast.If):
-                        _scan_expr(st.test, cur)
-                        e_then = _walk_stmts(st.body, cur)
-                        e_else = _walk_stmts(st.orelse, cur) if st.orelse else cur
-                        cur = _merge_envs([e_then, e_else])
+                        _scan_expr(st.test, cur, cur_al)
+                        e_then, a_then = _walk_stmts(st.body, cur, cur_al)
+                        e_else, a_else = _walk_stmts(st.orelse, cur, cur_al) if st.orelse else (cur, cur_al)
+                        cur = _merge_maps([e_then, e_else])
+                        cur_al = _merge_maps([a_then, a_else])
                     elif isinstance(st, (ast.For, ast.AsyncFor, ast.While)):
                         for child in ast.iter_child_nodes(st):
                             if not isinstance(child, ast.stmt):
-                                _scan_expr(child, cur)
-                        e_body = _walk_stmts(st.body, cur)
-                        e_else = _walk_stmts(st.orelse, cur) if st.orelse else cur
-                        cur = _merge_envs([cur, e_body, e_else])
+                                _scan_expr(child, cur, cur_al)
+                        e_body, a_body = _walk_stmts(st.body, cur, cur_al)
+                        e_else, a_else = _walk_stmts(st.orelse, cur, cur_al) if st.orelse else (cur, cur_al)
+                        cur = _merge_maps([cur, e_body, e_else])
+                        cur_al = _merge_maps([cur_al, a_body, a_else])
                     elif isinstance(st, ast.Try):
-                        e_body = _walk_stmts(st.body, cur)
-                        branches = [cur, e_body]
+                        e_body, a_body = _walk_stmts(st.body, cur, cur_al)
+                        ebranches = [cur, e_body]
+                        abranches = [cur_al, a_body]
+                        pre_h_e = _merge_maps([cur, e_body])
+                        pre_h_a = _merge_maps([cur_al, a_body])
                         for h in st.handlers:
-                            branches.append(_walk_stmts(h.body, _merge_envs([cur, e_body])))
+                            he, ha = _walk_stmts(h.body, pre_h_e, pre_h_a)
+                            ebranches.append(he)
+                            abranches.append(ha)
                         if st.orelse:
-                            branches.append(_walk_stmts(st.orelse, e_body))
-                        cur = _merge_envs(branches)
+                            oe, oa = _walk_stmts(st.orelse, e_body, a_body)
+                            ebranches.append(oe)
+                            abranches.append(oa)
+                        cur = _merge_maps(ebranches)
+                        cur_al = _merge_maps(abranches)
                         if st.finalbody:
-                            cur = _walk_stmts(st.finalbody, cur)
+                            cur, cur_al = _walk_stmts(st.finalbody, cur, cur_al)
                     else:
                         for child in ast.iter_child_nodes(st):
                             if not isinstance(child, ast.stmt):
-                                _scan_expr(child, cur)
+                                _scan_expr(child, cur, cur_al)
                         for attr in ("body", "orelse", "finalbody"):
                             sub = getattr(st, attr, None)
                             if isinstance(sub, list):
-                                cur = _merge_envs([cur, _walk_stmts(sub, cur)])
-                return cur
+                                se, sa = _walk_stmts(sub, cur, cur_al)
+                                cur = _merge_maps([cur, se])
+                                cur_al = _merge_maps([cur_al, sa])
+                return cur, cur_al
 
-            _walk_stmts(tree.body, {})
+            _walk_stmts(tree.body, {}, {})
             return results
 
     # Non-Python (node/ruby/perl) or Python syntax fallback
@@ -4806,8 +4898,6 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
     lit_re = re.compile(r"""(?:'([^']{1,400})'|"([^"]{1,400})")""")
     home_dir = to_windows(os.path.expanduser("~"))
 
-    snippet_base_dirs = [cwd] if cwd else [""]
-
     for cmd in all_cmds or []:
         folder = to_windows(cwd) if cwd else ""
         for seg, _ in iter_expanded_segments(cmd):
@@ -4821,8 +4911,6 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
                 if tgt and not tgt.startswith(("$", "%")):
                     win_tgt = to_windows(tgt)
                     folder = win_tgt if (absolute(win_tgt) or not folder) else os.path.join(folder, win_tgt)
-                    if folder and folder not in snippet_base_dirs:
-                        snippet_base_dirs.append(folder)
                     v_dir = _check_shell_candidate_path(folder, "", config)
                     if v_dir[0]:
                         return v_dir
@@ -4843,20 +4931,19 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
                     if v_tok[0]:
                         return v_tok
 
-    for lang, code in interp_snippets or []:
+    snippet_cwds = _resolve_snippet_cwds(all_cmds, interp_snippets or [], cwd)
+    for (lang, code), snip_cwd in zip(interp_snippets or [], snippet_cwds):
         uses_home = bool(re.search(r"expanduser|Path\.home|USERPROFILE|\bHOME\b", code, re.I))
-        base_cands = [m.group(1) or m.group(2) for m in lit_re.finditer(code) if (m.group(1) or m.group(2))]
-        for bdir in snippet_base_dirs:
-            cands = list(base_cands)
-            cands.extend(_extract_snippet_composed_paths(lang, code, bdir))
-            for cand in cands:
-                v_lit = _check_shell_candidate_path(cand, bdir, config)
-                if v_lit[0]:
-                    return v_lit
-                if uses_home and not absolute(cand):
-                    v_home = _check_shell_candidate_path(cand, home_dir, config)
-                    if v_home[0]:
-                        return v_home
+        cands = [m.group(1) or m.group(2) for m in lit_re.finditer(code) if (m.group(1) or m.group(2))]
+        cands.extend(_extract_snippet_composed_paths(lang, code, snip_cwd))
+        for cand in cands:
+            v_lit = _check_shell_candidate_path(cand, snip_cwd, config)
+            if v_lit[0]:
+                return v_lit
+            if uses_home and not absolute(cand):
+                v_home = _check_shell_candidate_path(cand, home_dir, config)
+                if v_home[0]:
+                    return v_home
 
     if config.no_access_paths:
         texts = [raw_original_command] + list(all_cmds or []) + [code for _, code in (interp_snippets or [])]

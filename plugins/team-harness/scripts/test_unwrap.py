@@ -852,8 +852,15 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "ruby -e \"File.open('~/.ssh/config', 'r') { |f| puts f.read }\"",
             "node -e \"window.open('~/.ssh/config', 'x')\"",
             "node -e \"db.open('~/.ssh/config', 'w')\"",
+            "node -e \"db.openSync('~/.ssh/config', 'w')\"",
+            "node -e \"api.promises.open('~/.ssh/config', 'w')\"",
         ):
             self.assertIsNone(run_shell(safe)[0], safe)
+        # cd before inline python updates snippet cwd for credential/steering writes
+        self.assertEqual(
+            run_shell("cd ~/.ssh && python -c \"open('config', 'w').write('x')\"")[0],
+            "deny",
+        )
         # Regex fallback for malformed Python Path(...).open must not raise UnboundLocalError
         res = unwrap.check_interpreter_snippets(
             [("python", "Path('~/.ssh/config').open('w'); def broken(:")],
@@ -867,6 +874,12 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             (Path(td) / "guard.json").write_text("null", encoding="utf-8")
             cfg = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
             self.assertTrue(cfg.config_error)
+            (Path(td) / "guard.json").write_text('{"noAccessPaths": [null]}', encoding="utf-8")
+            cfg2 = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+            self.assertTrue(cfg2.config_error)
+            (Path(td) / "guard.json").write_text('{"noAccessPaths": [123]}', encoding="utf-8")
+            cfg3 = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+            self.assertTrue(cfg3.config_error)
 
         cfg = unwrap.GuardConfig(no_access_paths=["c:/secret/client"])
         for cmd in (
@@ -875,6 +888,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"from pathlib import Path; p = Path('C:/secret') / 'client' / 'a.txt'; print(p.read_text())\"",
             "python -c \"root = 'C:/sec' + 'ret'; p = f'{root}/client/a.txt'; print(open(p).read())\"",
             "python -c \"import os\nd = 'C:/secret'\nif False:\n d = 'C:/safe'\nprint(open(os.path.join(d, 'client', 'a.txt')).read())\"",
+            "python -c \"import os\nif False:\n import math as os\nprint(open(os.path.join('C:/secret', 'client', 'a.txt')).read())\"",
             "cd C:/secret && python -c \"import os; print(open(os.path.join('client', 'a.txt')).read())\"",
             "node -e \"const path = require('path'); console.log(path.join('C:/secret', 'client', 'a.txt'))\"",
             "node -e \"const p = 'C:/sec' + 'ret/client/a.txt'; console.log(p)\"",
@@ -886,10 +900,19 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
                 "deny",
                 cmd,
             )
-        # String doubling must stay bounded and finish quickly without memory blowup
-        doubling = "s = 'a'\n" + "s = s + s\n" * 30 + "print(s)"
+        # Directory entered AFTER snippet must not cause false denial on earlier relative snippet
+        safe_cd_after = "python -c \"print(open('client/a.txt').read())\" && cd C:/secret"
+        ac_safe, sn_safe, _ = unwrap.extract_wrapped_commands(safe_cd_after)
+        self.assertIsNone(
+            unwrap.check_no_access_in_shell(ac_safe, sn_safe, "C:/work/repo", cfg, raw_original_command=safe_cd_after)[0]
+        )
+        # String/join doubling must stay bounded and finish quickly without memory blowup
+        doubling = "import os\ns = 'a'\n" + "s = os.path.join(s, s)\n" * 30 + "print(s)"
         self.assertIsNone(
             unwrap.check_no_access_in_shell([], [("python", doubling)], "C:/work/repo", cfg)[0]
+        )
+        self.assertIsNone(
+            unwrap.check_interpreter_snippets([("python", doubling)], "C:/work/repo", cfg)[0]
         )
 
     def test_python_39_syntax_compat(self):

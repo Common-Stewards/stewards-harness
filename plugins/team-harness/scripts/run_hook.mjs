@@ -4,8 +4,11 @@
  *
  * Scans PATH in memory for a real Python 3.9+ binary (skipping Microsoft Store
  * WindowsApps stubs), spawns the target Python script once with stdin piped,
- * and emits deterministic fail-closed PreToolUse `deny` JSON if Python is
- * missing or the guard process exits non-zero / crashes.
+ * and applies scoped fail-closed fallback if Python is missing or the guard
+ * process exits non-zero / crashes (`deny` when STEWARDS_FAIL_CLOSED=1, --agy,
+ * noAccessPaths, allowedLanes, or invalid guard.json is active; otherwise read
+ * tools fail open with a stderr warning, interactive mutating/MCP tools emit
+ * `ask`, and non-interactive or unparseable mutating calls emit `deny`).
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

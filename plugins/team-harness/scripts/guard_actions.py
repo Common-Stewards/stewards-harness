@@ -583,7 +583,12 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
         verdict = _pick_stricter(
             verdict,
             unwrap.check_interpreter_snippets(
-                interp_snippets, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+                interp_snippets,
+                cwd,
+                cfg,
+                raw_original_command=command,
+                branch_of=steering_branch_of,
+                all_cmds=all_cmds,
             ),
         )
 
