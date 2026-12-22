@@ -3200,6 +3200,18 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             if isinstance(sub, ast.Name):
                 env.pop(sub.id, None)
 
+    def _merge_env_set(envs):
+        if not envs:
+            return {}
+        merged = {}
+        common = set(envs[0])
+        for e in envs[1:]:
+            common &= set(e)
+        for k in common:
+            if all(e[k] == envs[0][k] for e in envs[1:]):
+                merged[k] = envs[0][k]
+        return merged
+
     def _visit(node):
         if verdict[0] == "deny":
             return
@@ -3262,10 +3274,56 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             return
         if isinstance(node, (ast.For, ast.AsyncFor)):
             _visit(node.iter)
+            pre_env = dict(env)
             _invalidate_targets(node.target)
             for stmt in node.body:
                 _visit(stmt)
+            body_env = dict(env)
+            env.clear()
+            env.update(_merge_env_set([pre_env, body_env]))
             for stmt in node.orelse:
+                _visit(stmt)
+            else_env = dict(env)
+            env.clear()
+            env.update(_merge_env_set([pre_env, body_env, else_env]))
+            return
+        if isinstance(node, ast.While):
+            _visit(node.test)
+            pre_env = dict(env)
+            for stmt in node.body:
+                _visit(stmt)
+            body_env = dict(env)
+            env.clear()
+            env.update(_merge_env_set([pre_env, body_env]))
+            for stmt in node.orelse:
+                _visit(stmt)
+            else_env = dict(env)
+            env.clear()
+            env.update(_merge_env_set([pre_env, body_env, else_env]))
+            return
+        if isinstance(node, ast.Try):
+            pre_env = dict(env)
+            for stmt in node.body:
+                _visit(stmt)
+            body_env = dict(env)
+            branch_envs = [pre_env, body_env]
+            for h in node.handlers:
+                env.clear()
+                env.update(pre_env)
+                if h.name:
+                    env.pop(h.name, None)
+                for stmt in h.body:
+                    _visit(stmt)
+                branch_envs.append(dict(env))
+            if node.orelse:
+                env.clear()
+                env.update(body_env)
+                for stmt in node.orelse:
+                    _visit(stmt)
+                branch_envs.append(dict(env))
+            env.clear()
+            env.update(_merge_env_set(branch_envs))
+            for stmt in node.finalbody:
                 _visit(stmt)
             return
         if isinstance(node, (ast.With, ast.AsyncWith)):
@@ -3318,9 +3376,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 _visit(stmt)
             else_env = dict(env)
             env.clear()
-            for k in set(body_env) & set(else_env):
-                if body_env[k] == else_env[k]:
-                    env[k] = body_env[k]
+            env.update(_merge_env_set([body_env, else_env]))
             return
         if isinstance(node, ast.ExceptHandler) and node.name:
             env.pop(node.name, None)
