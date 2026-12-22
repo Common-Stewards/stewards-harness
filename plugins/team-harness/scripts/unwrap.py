@@ -2540,6 +2540,16 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         # Move / rename commands (allowed on protected volumes/paths; ask on Windows drive/system dirs; denied on credential, home, or POSIX roots)
         elif head in MOVE_HEADS:
             sources, dest = _extract_move_src_dst(head, tokens)
+            if (
+                head in ("rename-item", "rni", "ren", "rename")
+                and dest
+                and "/" not in dest
+                and "\\" not in dest
+                and sources
+            ):
+                src_dir = os.path.dirname(sources[0].replace("\\", "/"))
+                if src_dir:
+                    dest = f"{src_dir}/{dest}"
             verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=branch_of)
             if verdict[0] == "deny":
                 return verdict
@@ -2931,6 +2941,53 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if v_d[0] == "ask" and not pending_ask[0]:
                     pending_ask = v_d
             elif method_name in ("rename", "replace"):
+                dst_targets = (
+                    _resolve_call_arg_targets(method_args[0], vmap, all_lits, lit_re)
+                    if method_args
+                    else [""]
+                )
+                for dst_cand in dst_targets or [""]:
+                    v_m = _check_move_pair(
+                        recv_targets, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                    )
+                    if v_m[0] == "deny":
+                        return v_m
+                    if v_m[0] == "ask" and not pending_ask[0]:
+                        pending_ask = v_m
+
+        # Variable-bound pathlib receiver methods (`p = Path(...); p.write_text/write_bytes/open/replace/unlink/rmdir(...)`)
+        var_path_method_re = re.compile(
+            r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(write_text|write_bytes|open|replace|unlink|rmdir)\s*\("
+        )
+        for pos, arg_str in _iter_call_args(code, var_path_method_re):
+            m_vm = var_path_method_re.match(code, pos)
+            if not m_vm:
+                continue
+            recv_var, method_name = m_vm.group(1), m_vm.group(2)
+            if recv_var in ("io", "os", "fs", "promises", "shutil", "FileUtils"):
+                continue
+            vmap = _var_map_before(assigns, pos)
+            if recv_var not in vmap:
+                continue
+            recv_targets = list(vmap[recv_var])
+            method_args = _split_top_level_args(arg_str)
+            if method_name in ("write_text", "write_bytes"):
+                v_w = _check_write_targets(lang, recv_targets)
+                if v_w[0] == "deny":
+                    return v_w
+            elif method_name == "open":
+                if _is_writable_open_mode(method_args, lit_re, positional_index=0):
+                    v_w = _check_write_targets(lang, recv_targets)
+                    if v_w[0] == "deny":
+                        return v_w
+            elif method_name in ("unlink", "rmdir"):
+                path_handled_method_positions.add(m_vm.start(2))
+                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command, branch_of=branch_of)
+                if v_d[0] == "deny":
+                    return v_d
+                if v_d[0] == "ask" and not pending_ask[0]:
+                    pending_ask = v_d
+            elif method_name == "replace":
                 dst_targets = (
                     _resolve_call_arg_targets(method_args[0], vmap, all_lits, lit_re)
                     if method_args
