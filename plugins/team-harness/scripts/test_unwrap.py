@@ -647,6 +647,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import shutil; src = '~/.ssh/id_ed25519'; shutil.move(src, '/tmp/x')\"",
             "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
             "python -c \"p = '~/.codex/auth.json'; open(p, 'w').write('{}')\"",
+            "python -c \"from pathlib import Path; Path('C:/Windows/win.ini').unlink(missing_ok=bool('yes'))\"",
+            "python -c \"from pathlib import Path; Path('~/.codex/auth.json').open('w').write('{}')\"",
             "node -e \"const p = '~/.grokbot/local-tool-approvals.json'; require('fs').writeFileSync(p, '{}')\"",
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
@@ -655,6 +657,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"p = '.claude/settings.json'; open(p, 'w').write('{}')\"",
             "python -c \"open('.claude/settings.json', mode='w').write('{}')\"",
             "python -c \"open('.claude/harness.md', 'r+').write('x')\"",
+            "python -c \"from pathlib import Path; Path('.claude/settings.json').open('w').write('{}')\"",
+            "python -c \"from pathlib import Path; Path('.claude/settings.json').rename('backup.json')\"",
             "python -c \"import shutil; shutil.copy('staging/settings.json', '.claude/')\"",
             "node -e \"const p = '.claude/harness.md'; require('fs').writeFileSync(p, 'x')\"",
             # Variable-based local delete + reassigned variable Windows system move -> ask (not false deny)
@@ -663,7 +667,10 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "mv staging/settings.json .claude/",
             "cp staging/harness.md .claude/",
             "rclone copyto staging.json .claude/settings.json",
+            "rclone copy remote:staging/settings.json .claude/",
+            "rclone move remote:staging/settings.json .claude/",
             "rsync staging/settings.json .claude/",
+            "rsync remote:staging/settings.json .claude/",
         ):
             self.assertEqual(run_shell(cmd)[0], "ask", cmd)
 

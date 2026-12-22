@@ -2314,14 +2314,16 @@ def _effective_dest_paths(sources, dest, folder):
     if dest_is_dir:
         base_dest = dest.rstrip("/\\")
         for src in sources or []:
-            src_clean = src.rstrip("/\\")
-            src_base = os.path.basename(src_clean.replace("\\", "/"))
+            src_clean = src.rstrip("/\\").replace("\\", "/")
+            if _is_remote_rclone_spec(src_clean):
+                src_clean = src_clean.split(":", 1)[1]
+            src_base = os.path.basename(src_clean)
             if src_base and src_base not in (".", ".."):
                 paths.append(f"{base_dest}/{src_base}")
     return paths
 
 
-def _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=None):
+def _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None):
     """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or guarded steering files; allow on protected volumes/paths."""
     pending_ask = (None, "")
     for src in sources:
@@ -2338,7 +2340,8 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override, bran
         tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
-    for eff_dest in _effective_dest_paths(sources, dest, folder):
+    eff_name_srcs = dest_name_sources if dest_name_sources is not None else sources
+    for eff_dest in _effective_dest_paths(eff_name_srcs, dest, folder):
         kind, label, _ = _match_protected_target(eff_dest, folder, config)
         if kind == "system":
             if _is_move_ask_system_target(label):
@@ -2586,13 +2589,14 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 elif rsub == "move" and len(pos) >= 3:
                     src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
                     dst_l = "" if _is_remote_rclone_spec(pos[2]) else pos[2]
-                    verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override, branch_of=branch_of)
+                    verdict = _check_move_pair(
+                        src_l, dst_l, "rclone move", folder, config, raw_for_override, branch_of=branch_of, dest_name_sources=[pos[1]]
+                    )
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
                 elif rsub in ("copy", "copyto") and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
-                    src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
-                    for eff_dest in _effective_dest_paths(src_l, pos[2], folder):
+                    for eff_dest in _effective_dest_paths([pos[1]], pos[2], folder):
                         cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
                         if cred_verdict == "deny":
                             return (
@@ -2642,8 +2646,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     return verdict
                 _record_ask(verdict)
             if len(pos) >= 2 and not _is_remote_rclone_spec(pos[-1]):
-                rs_srcs = [s for s in pos[:-1] if not _is_remote_rclone_spec(s)]
-                for eff_dest in _effective_dest_paths(rs_srcs, pos[-1], folder):
+                for eff_dest in _effective_dest_paths(pos[:-1], pos[-1], folder):
                     cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
                     if cred_verdict == "deny":
                         return (
@@ -2718,8 +2721,8 @@ def _iter_call_args(code, open_paren_re):
             i += 1
 
 
-def _is_writable_open_mode(call_args, lit_re):
-    """True when Python `open(...)` has a positional or keyword `mode=` argument containing w/a/x/+."""
+def _is_writable_open_mode(call_args, lit_re, positional_index=1):
+    """True when `open(...)` (positional_index=1) or `Path.open(...)` (positional_index=0) uses a writable mode."""
     mode_expr = ""
     pos_idx = 0
     for arg in call_args:
@@ -2728,7 +2731,7 @@ def _is_writable_open_mode(call_args, lit_re):
             mode_expr = m_kw.group(1).strip()
             break
         if not re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=", arg):
-            if pos_idx == 1:
+            if pos_idx == positional_index:
                 mode_expr = arg.strip()
                 break
             pos_idx += 1
@@ -2825,8 +2828,9 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     fs_move_open_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\("
     )
-    py_open_re = re.compile(r"\bopen\s*\(")
+    py_open_re = re.compile(r"(?<!\.)\bopen\s*\(")
     path_write_re = re.compile(r"\bPath\s*\(")
+    path_chain_method_re = re.compile(r"\s*\.\s*(write_text|write_bytes|open|rename|replace|unlink|rmdir)\s*\(")
     js_write_re = re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(")
     copy_open_re = re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(")
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
@@ -2858,24 +2862,64 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
         # Python open(..., 'w'|'a'|'x'|'r+'|mode='w')
         for pos, arg_str in _iter_call_args(code, py_open_re):
             call_args = _split_top_level_args(arg_str)
-            if not call_args or not _is_writable_open_mode(call_args, lit_re):
+            if not call_args or not _is_writable_open_mode(call_args, lit_re, positional_index=1):
                 continue
             v_w = _check_write_targets(lang, _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
             if v_w[0] == "deny":
                 return v_w
 
-        # Python Path(...).write_text / write_bytes
+        # Python Path(...).write_text/write_bytes/open/rename/replace/unlink/rmdir
+        path_handled_method_positions = set()
         for pos, arg_str in _iter_call_args(code, path_write_re):
             close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
-            if not re.match(r"\s*\.\s*write_(?:text|bytes)\s*\(", code[close_idx:]):
+            m_chain = path_chain_method_re.match(code[close_idx:])
+            if not m_chain:
                 continue
-            call_args = _split_top_level_args(arg_str)
-            v_w = _check_write_targets(
-                lang,
-                _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re) if call_args else all_lits,
+            method_name = m_chain.group(1)
+            method_start = close_idx + m_chain.start(1)
+            path_handled_method_positions.add(method_start)
+            vmap = _var_map_before(assigns, pos)
+            path_args = _split_top_level_args(arg_str)
+            recv_targets = (
+                _resolve_call_arg_targets(path_args[0], vmap, all_lits, lit_re)
+                if path_args
+                else list(all_lits)
             )
-            if v_w[0] == "deny":
-                return v_w
+            # Extract balanced arguments of the chained method call
+            chain_tail = code[close_idx:]
+            chain_calls = list(_iter_call_args(chain_tail, re.compile(r"^\s*\.\s*" + re.escape(method_name) + r"\s*\(")))
+            method_arg_str = chain_calls[0][1] if chain_calls else ""
+            method_args = _split_top_level_args(method_arg_str)
+
+            if method_name in ("write_text", "write_bytes"):
+                v_w = _check_write_targets(lang, recv_targets)
+                if v_w[0] == "deny":
+                    return v_w
+            elif method_name == "open":
+                if _is_writable_open_mode(method_args, lit_re, positional_index=0):
+                    v_w = _check_write_targets(lang, recv_targets)
+                    if v_w[0] == "deny":
+                        return v_w
+            elif method_name in ("unlink", "rmdir"):
+                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command)
+                if v_d[0] == "deny":
+                    return v_d
+                if v_d[0] == "ask" and not pending_ask[0]:
+                    pending_ask = v_d
+            elif method_name in ("rename", "replace"):
+                dst_targets = (
+                    _resolve_call_arg_targets(method_args[0], vmap, all_lits, lit_re)
+                    if method_args
+                    else [""]
+                )
+                for dst_cand in dst_targets or [""]:
+                    v_m = _check_move_pair(
+                        recv_targets, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                    )
+                    if v_m[0] == "deny":
+                        return v_m
+                    if v_m[0] == "ask" and not pending_ask[0]:
+                        pending_ask = v_m
 
         # Node fs.writeFile / writeFileSync / appendFile / appendFileSync
         for pos, arg_str in _iter_call_args(code, js_write_re):
@@ -2911,9 +2955,13 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
         if not has_del and not has_move:
             continue
         if has_del:
-            del_calls = list(_iter_call_args(code, fs_del_open_re))
+            del_calls = [
+                (p, a)
+                for p, a in _iter_call_args(code, fs_del_open_re)
+                if not any(abs(p - mp) <= 1 for mp in path_handled_method_positions)
+            ]
             del_lits = []
-            if not del_calls:
+            if not del_calls and not path_handled_method_positions:
                 del_lits = list(all_lits)
             else:
                 for pos, arg_str in del_calls:
@@ -2922,14 +2970,19 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                         del_lits.extend(all_lits)
                     else:
                         del_lits.extend(_resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
-            verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command)
-            if verdict[0] == "deny":
-                return verdict
-            if verdict[0] == "ask" and not pending_ask[0]:
-                pending_ask = verdict
+            if del_lits:
+                verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command)
+                if verdict[0] == "deny":
+                    return verdict
+                if verdict[0] == "ask" and not pending_ask[0]:
+                    pending_ask = verdict
         if has_move:
-            move_calls = list(_iter_call_args(code, fs_move_open_re))
-            if not move_calls:
+            move_calls = [
+                (p, a)
+                for p, a in _iter_call_args(code, fs_move_open_re)
+                if not any(abs(p - mp) <= 1 for mp in path_handled_method_positions)
+            ]
+            if not move_calls and not path_handled_method_positions:
                 verdict = _check_move_pair(
                     all_lits, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
                 )
