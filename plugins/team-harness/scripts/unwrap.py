@@ -2730,15 +2730,33 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                         return verdict
                     _record_ask(verdict)
 
-        # robocopy /MIR or /PURGE, rsync --delete
+        # robocopy (destination write/steering checks for all copies, plus /MIR|/PURGE delete checks and /MOV|/MOVE source checks)
         elif head in ("robocopy", "robocopy.exe"):
             low_toks = [t.lower() for t in tokens[1:]]
+            pos = [t for t in strip_redirections(tokens)[1:] if not t.startswith("/")]
             if "/mir" in low_toks or "/purge" in low_toks:
-                pos = [t for t in tokens[1:] if not t.startswith("/")]
-                verdict = _check_delete_targets(pos[:2], "robocopy /MIR|/PURGE", folder, config, raw_for_override)
+                verdict = _check_delete_targets(pos[:2], "robocopy /MIR|/PURGE", folder, config, raw_for_override, branch_of=branch_of)
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
+            if len(pos) >= 2:
+                rc_dst = pos[1]
+                rc_files = pos[2:] if len(pos) >= 3 else [pos[0]]
+                for eff_dest in _effective_dest_paths(rc_files, rc_dst, folder, assume_dir=True):
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
+                    if cred_verdict == "deny":
+                        return (
+                            "deny",
+                            f"Blocked: `robocopy` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask":
+                        _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
+                    _check_shell_write_steering(eff_dest, "`robocopy` copying to")
+                if "/mov" in low_toks or "/move" in low_toks:
+                    verdict = _check_move_pair([pos[0]], rc_dst, "robocopy /MOV|/MOVE", folder, config, raw_for_override, branch_of=branch_of, dest_name_sources=rc_files, dest_assume_dir=True)
+                    if verdict[0] == "deny":
+                        return verdict
+                    _record_ask(verdict)
         elif head in ("rsync", "rsync.exe"):
             pos = [t for t in strip_redirections(tokens)[1:] if not t.startswith("-")]
             if any(t == "--delete" or t.startswith("--delete-") for t in tokens[1:]):
@@ -3126,7 +3144,15 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         elif v[0] == "ask" and not verdict[0]:
             verdict[0], verdict[1] = v[0], v[1]
 
+    def _ast_arg(call_node, idx, *kw_names):
+        for kw in call_node.keywords:
+            if kw.arg in kw_names:
+                return kw.value
+        return call_node.args[idx] if len(call_node.args) > idx else None
+
     def _resolve_arg_list(arg_node):
+        if arg_node is None:
+            return list(all_lits)
         val, _ = _ast_eval_path(arg_node, env, aliases=aliases, cwd=cwd)
         return [val] if val else list(all_lits)
 
@@ -3170,12 +3196,14 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             cname = _ast_dotted_name(node.func, aliases=aliases)
             if cname in ("open", "io.open", "builtins.open"):
                 if _ast_open_is_writable(node, 1):
-                    tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
+                    tgts = _resolve_arg_list(_ast_arg(node, 0, "file"))
                     _record(check_write_targets("python", tgts))
             elif cname in ("shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "copy", "copy2", "copyfile", "copytree"):
-                if len(node.args) >= 2:
-                    srcs = _resolve_arg_list(node.args[0])
-                    dsts = _resolve_arg_list(node.args[1])
+                src_node = _ast_arg(node, 0, "src")
+                dst_node = _ast_arg(node, 1, "dst")
+                if src_node is not None and dst_node is not None:
+                    srcs = _resolve_arg_list(src_node)
+                    dsts = _resolve_arg_list(dst_node)
                     eff = []
                     for d in dsts:
                         eff.extend(_effective_dest_paths(srcs, d, cwd))
@@ -3183,12 +3211,14 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 else:
                     _record(check_write_targets("python", list(all_lits)))
             elif cname in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "rmtree", "remove", "unlink", "rmdir"):
-                tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
+                tgts = _resolve_arg_list(_ast_arg(node, 0, "path"))
                 _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
             elif cname in ("shutil.move", "os.rename", "os.replace", "move", "rename", "replace"):
-                if len(node.args) >= 2:
-                    srcs = _resolve_arg_list(node.args[0])
-                    dsts = _resolve_arg_list(node.args[1])
+                src_node = _ast_arg(node, 0, "src")
+                dst_node = _ast_arg(node, 1, "dst")
+                if src_node is not None and dst_node is not None:
+                    srcs = _resolve_arg_list(src_node)
+                    dsts = _resolve_arg_list(dst_node)
                     for d in dsts or [""]:
                         _record(
                             _check_move_pair(
@@ -3216,7 +3246,8 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                     _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
                 elif (attr == "rename" and cname != "os.rename") or (attr == "replace" and r_is_path):
                     srcs = [rv] if rv else list(all_lits)
-                    dsts = _resolve_arg_list(node.args[0]) if node.args else [""]
+                    tgt_node = _ast_arg(node, 0, "target")
+                    dsts = _resolve_arg_list(tgt_node) if tgt_node is not None else [""]
                     for d in dsts or [""]:
                         _record(
                             _check_move_pair(
