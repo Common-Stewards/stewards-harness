@@ -3372,6 +3372,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             for h in node.handlers:
                 env.clear()
                 env.update(pre_env)
+                _invalidate_assigned_in(node.body)
                 if h.name:
                     env.pop(h.name, None)
                 for stmt in h.body:
