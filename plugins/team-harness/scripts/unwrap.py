@@ -2722,8 +2722,31 @@ _PATH_VAR_ASSIGN_OPEN_RE = re.compile(
 )
 
 
+_PATH_SLASH_PART_RE = re.compile(
+    r"""^\s*/\s*(?:(?:pathlib\.)?Path\s*\(\s*)?[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")(?:\s*\))?"""
+)
+_VAR_SLASH_ASSIGN_RE = re.compile(
+    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([A-Za-z_][A-Za-z0-9_]*)\s*/\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
+)
+
+
+def _consume_path_slash_parts(code, idx):
+    """Consume chained `/ 'segment'` suffixes starting at `idx`, returning `(extra_parts, new_idx)`."""
+    parts = []
+    cur = idx
+    while True:
+        m = _PATH_SLASH_PART_RE.match(code[cur:])
+        if not m:
+            break
+        seg = (m.group(1) or m.group(2)).strip("/\\")
+        if seg:
+            parts.append(seg)
+        cur += m.end()
+    return parts, cur
+
+
 def _extract_snippet_assignments(code):
-    """Return ordered list of `(pos, var_name, literal_val)` for simple string and `Path(...)` assignments."""
+    """Return ordered list of `(pos, var_name, literal_val)` for simple string and `Path(...)` / `/` assignments."""
     assigns = []
     for m in _VAR_ASSIGN_RE.finditer(code):
         val = m.group(2) or m.group(3)
@@ -2742,8 +2765,23 @@ def _extract_snippet_assignments(code):
                 break
             parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
         if parts:
+            close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
+            extra, _ = _consume_path_slash_parts(code, close_idx)
+            parts.extend(extra)
             assigns.append((pos, var_name, "/".join(parts)))
     assigns.sort(key=lambda item: item[0])
+    # Resolve simple `q = p / 'child'` assignments in order
+    extra_assigns = []
+    for m in _VAR_SLASH_ASSIGN_RE.finditer(code):
+        lhs, rhs_var, lit = m.group(1), m.group(2), (m.group(3) or m.group(4)).strip("/\\")
+        base_map = _var_map_before(assigns + extra_assigns, m.start())
+        if rhs_var in base_map and lit:
+            tail, _ = _consume_path_slash_parts(code, m.end())
+            joined = "/".join([base_map[rhs_var][-1].rstrip("/\\"), lit] + tail)
+            extra_assigns.append((m.start(), lhs, joined))
+    if extra_assigns:
+        assigns.extend(extra_assigns)
+        assigns.sort(key=lambda item: item[0])
     return assigns
 
 
@@ -2833,6 +2871,19 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
     for tok_id in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", no_quotes):
         if tok_id in var_map:
             resolved.extend(var_map[tok_id])
+    if "/" in no_quotes and len(resolved) >= 2:
+        # Also include joined path for expressions like `Path('.claude') / 'settings.json'` or `p / 'settings.json'`
+        slash_parts = []
+        for seg in arg_expr.split("/"):
+            s_lits = [a or b for a, b in lit_re.findall(seg) if (a or b)]
+            if s_lits:
+                slash_parts.extend(x.strip("/\\") for x in s_lits)
+            else:
+                s_id = seg.strip().strip("()")
+                if s_id in var_map:
+                    slash_parts.append(var_map[s_id][-1].rstrip("/\\"))
+        if len(slash_parts) >= 2:
+            resolved.append("/".join(slash_parts))
     return resolved if resolved else list(all_lits)
 
 
@@ -2936,15 +2987,19 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
             if v_w[0] == "deny":
                 return v_w
 
-        # Python Path(...).write_text/write_bytes/open/rename/replace/unlink/rmdir
+        # Python Path(...)[ / '...'].write_text/write_bytes/open/rename/replace/unlink/rmdir
         path_handled_method_positions = set()
         for pos, arg_str in _iter_call_args(code, path_write_re):
             close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
-            m_chain = path_chain_method_re.match(code[close_idx:])
+            slash_extra, after_slash = _consume_path_slash_parts(code, close_idx)
+            chain_start = after_slash
+            if chain_start < len(code) and code[chain_start] == ")":
+                chain_start += 1
+            m_chain = path_chain_method_re.match(code[chain_start:])
             if not m_chain:
                 continue
             method_name = m_chain.group(1)
-            method_start = close_idx + m_chain.start(1)
+            method_start = chain_start + m_chain.start(1)
             path_handled_method_positions.add(method_start)
             vmap = _var_map_before(assigns, pos)
             path_args = _split_top_level_args(arg_str)
@@ -2959,8 +3014,10 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     recv_targets = [joined]
                 else:
                     recv_targets = [item for cl in comp_lists for item in cl]
+            if slash_extra:
+                recv_targets = ["/".join([r.rstrip("/\\")] + slash_extra) for r in recv_targets]
             # Extract balanced arguments of the chained method call
-            chain_tail = code[close_idx:]
+            chain_tail = code[chain_start:]
             chain_calls = list(_iter_call_args(chain_tail, re.compile(r"^\s*\.\s*" + re.escape(method_name) + r"\s*\(")))
             method_arg_str = chain_calls[0][1] if chain_calls else ""
             method_args = _split_top_level_args(method_arg_str)
