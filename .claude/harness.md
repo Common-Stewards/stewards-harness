@@ -4,12 +4,12 @@ Shared workflow skills read this file for repository-specific check commands, br
 
 ## Owner
 
-Common Stewards repository maintainer. Every pull request waits for owner approval because plugins in this repository execute hooks across downstream workstations.
+Common Stewards repository maintainer. Routine changes may merge automatically via `validated_merge.py` once required CI (`check`) and an independent cross-model review pass; owner-gated guard, hook, workflow, and policy paths always require explicit owner approval in chat after verification.
 
 ## Commands
 
 - **Check:** `python scripts/check_public_safety.py . && python plugins/team-harness/scripts/check_skills.py . && python scripts/check_version.py origin/main`
-- **Tests:** `python plugins/team-harness/scripts/test_guard_actions.py && python plugins/team-harness/scripts/test_unwrap.py && python plugins/team-harness/scripts/test_check_skills.py && python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py && python plugins/doc-deliverables/scripts/test_check_doc_deps.py && python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py && python scripts/test_check_public_safety.py`
+- **Tests:** `python plugins/team-harness/scripts/test_guard_actions.py && python plugins/team-harness/scripts/test_unwrap.py && python plugins/team-harness/scripts/test_validated_merge.py && python plugins/team-harness/scripts/test_check_skills.py && python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py && python plugins/doc-deliverables/scripts/test_check_doc_deps.py && python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py && python scripts/test_check_public_safety.py`
 - **Change note:** none. Update the touched plugin's `.claude-plugin/plugin.json` version and add an entry to `CHANGELOG.md`.
 
 ## Git
@@ -22,8 +22,11 @@ Common Stewards repository maintainer. Every pull request waits for owner approv
 
 ## Merge policy
 
-- **May merge without the owner:** nothing.
-- **Always waits for the owner:** every change.
+- **Mode:** `validated-auto`
+- **Owner-gated paths:** `.github/workflows/`, `.claude/harness.md`, `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-paths.json`, `.mcp.json`, `plugins/team-harness/scripts/`, `plugins/*/hooks/`
+- **May merge without the owner once required CI checks and independent cross-model review pass:** code, skills, agents, templates, tests, docs, data
+- **Always waits for the owner:** owner-gated paths (require explicit owner approval in chat after cross-model verification), live production deploys, external sends/publishes, making repositories public
+- **Closing pull requests, deleting branches or worktrees:** allowed after merge; owner approval required to close unmerged PRs
 
 ## Review
 

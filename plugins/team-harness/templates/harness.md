@@ -26,8 +26,10 @@ Copy this file to `.claude/harness.md` in the project and fill it in. The shared
 
 ## Merge policy
 
+- **Mode:** `<validated-auto | owner-only>`
+- **Owner-gated paths:** `<optional backticked POSIX prefixes or globs that require --owner-approved after cross-model review, e.g. `.github/workflows/`, `.claude/harness.md`, `scripts/guard*`>`
 - **May merge without the owner once the check and a fresh-eyes review pass:** `<list the kinds of change, e.g. data, docs, draft content>`
-- **Always waits for the owner:** `<list, e.g. files that steer Claude (CLAUDE.md, .claude/, the check script), executable code, anything that publishes, sends or deploys to production>`
+- **Always waits for the owner:** `<list, e.g. owner-gated paths, anything that publishes, sends or deploys to production>`
 - **Closing pull requests, deleting branches or worktrees:** `<owner only | allowed when ...>`
 
 ## Review

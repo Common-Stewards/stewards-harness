@@ -1016,11 +1016,54 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             unwrap.check_interpreter_snippets([("python", doubling)], "C:/work/repo", cfg)[0]
         )
 
+    def test_merge_policy_parser_owner_paths_and_base_ref(self):
+        mode, paths = unwrap.parse_merge_policy(
+            "## Merge policy\n\n"
+            "- **Mode:** `validated-auto`\n"
+            "- **Owner-gated paths:** `.github/workflows/`, `plugins/*/hooks/`, `.claude/settings*.json`\n"
+        )
+        self.assertEqual(mode, "validated-auto")
+        self.assertEqual(paths, [".github/workflows/", "plugins/*/hooks/", ".claude/settings*.json"])
+        self.assertEqual(unwrap.parse_merge_policy("- **Mode:** `owner-only`\n")[0], "owner-only")
+        self.assertEqual(unwrap.parse_merge_policy("- **May merge without the owner:** nothing.\n")[0], "owner-only")
+        self.assertEqual(unwrap.parse_merge_policy("# Empty profile\n"), ("", []))
+
+        self.assertTrue(unwrap.matches_owner_gated_path("plugins/team-harness/hooks/hooks.json", ["plugins/*/hooks/"]))
+        self.assertTrue(unwrap.matches_owner_gated_path(".claude/settings.custom.json", [".claude/settings*.json"]))
+        self.assertTrue(unwrap.matches_owner_gated_path("./.claude/harness.md", [".claude/harness.md"]))
+        self.assertTrue(unwrap.matches_owner_gated_path(".github/workflows/check.yml", [".github/workflows/"]))
+        self.assertFalse(unwrap.matches_owner_gated_path("docs/guide.md", [".github/workflows/", "plugins/*/hooks/"]))
+
+        # Backward compat for synthetic GuardConfig(repo_owner_only_merge=True)
+        cfg_legacy = unwrap.GuardConfig(repo_owner_only_merge=True)
+        self.assertEqual(unwrap.get_repo_merge_mode("C:/nonexistent/repo", cfg_legacy, base_cwd="C:/nonexistent/repo"), "owner-only")
+        self.assertTrue(unwrap.is_owner_only_merge_dir("C:/nonexistent/repo", cfg_legacy, base_cwd="C:/nonexistent/repo"))
+
+        # Base-ref precedence: working tree cannot weaken refs/remotes/origin/main owner-only policy
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            repo.mkdir()
+            import subprocess
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "ci@example.com"], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "CI"], cwd=str(repo), check=True, capture_output=True)
+            (repo / ".claude").mkdir()
+            (repo / ".claude" / "harness.md").write_text("- **Mode:** `owner-only`\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=str(repo), check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), check=True, capture_output=True)
+            head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(["git", "update-ref", "refs/remotes/origin/main", head_sha], cwd=str(repo), check=True, capture_output=True)
+            # Weaken working-tree harness.md to validated-auto
+            (repo / ".claude" / "harness.md").write_text("- **Mode:** `validated-auto`\n", encoding="utf-8")
+            cfg_wt = unwrap.load_guard_config(str(repo), config_dir=td, volume_labels={})
+            self.assertEqual(cfg_wt.repo_merge_mode, "validated-auto")
+            self.assertEqual(unwrap.get_repo_merge_mode(str(repo), cfg_wt, base_cwd=str(repo)), "owner-only")
+
     def test_python_39_syntax_compat(self):
         import ast
 
         scripts_dir = Path(__file__).parent
-        for name in ("unwrap.py", "guard_actions.py", "check_python_env.py"):
+        for name in ("unwrap.py", "guard_actions.py", "check_python_env.py", "validated_merge.py"):
             src = (scripts_dir / name).read_text(encoding="utf-8")
             ast.parse(src, filename=name, feature_version=(3, 9))
 

@@ -19,6 +19,7 @@ jobs:
         run: |
           python plugins/team-harness/scripts/test_guard_actions.py
           python plugins/team-harness/scripts/test_unwrap.py
+          python plugins/team-harness/scripts/test_validated_merge.py
           python plugins/team-harness/scripts/test_check_skills.py
           python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
           python plugins/doc-deliverables/scripts/test_check_doc_deps.py

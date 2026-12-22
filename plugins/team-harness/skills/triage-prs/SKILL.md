@@ -11,8 +11,16 @@ Read the merge policy in `.claude/harness.md` first. It decides what may merge w
 
 1. **List.** For every open pull request, collect its files, base branch, mergeable state and check results in one pass (`gh pr list --json ...`). Note which files are touched by more than one pull request, and which pull requests are stacked on another's branch.
 2. **Sort by what each touches.** Use the files, not the title: steering files, executable code, generated files, content.
-3. **Review.** Send every pull request that could merge under the policy to the `team-harness:reviewer` agent. Batch five to eight related ones per agent and run the batches in parallel. Tell each batch which overlaps to look at.
-4. **Merge** each pull request that passed its checks, got a Ready verdict, and falls in the policy's allowed group. Merge one at a time and keep the branches.
+3. **Review.**
+   - When `.claude/harness.md` sets `Mode: validated-auto`, skip a redundant `team-harness:reviewer` pass for PRs you are about to validate and merge through `validated_merge.py` (which invokes an independent cross-model reviewer per PR).
+   - Otherwise, send every pull request that could merge under the policy to the `team-harness:reviewer` agent. Batch five to eight related ones per agent and run the batches in parallel. Tell each batch which overlaps to look at.
+4. **Merge** one pull request at a time and keep the branches:
+   - Under `Mode: validated-auto`, run `python <team-harness-root>/scripts/validated_merge.py <PR> --repo OWNER/REPO` with a 300s shell timeout for each PR with green required checks:
+     - Exit `0`: record the merged SHA and validator receipt.
+     - Exit `2`: list the PR as waiting for owner approval with the validator summary and matched owner-gated paths; re-run with `--owner-approved` only after explicit owner approval in chat.
+     - Exit `3`: fix blockers or failing required checks, push, and re-run.
+     - Exit `4`: no independent validator was available; report and wait for owner approval.
+   - Under other policies, merge each pull request that passed its checks, got a Ready verdict, and falls in the policy's allowed group.
 5. **Conflicts caused by earlier merges.** Bring the branch up to date in its own worktree, never in a shared working folder:
    - generated files: take either side, then run the regenerate command
    - rows appended to the same table or list: keep every row
