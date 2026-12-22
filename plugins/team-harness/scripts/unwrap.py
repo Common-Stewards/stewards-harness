@@ -4167,23 +4167,33 @@ def _read_other_repo_lane(raw_target, cwd, current_repo_root):
     fs_cand = to_windows(cleaned)
     if not absolute(fs_cand) and cwd:
         fs_cand = os.path.join(to_windows(cwd), fs_cand)
-    probe_dir = fs_cand if os.path.isdir(fs_cand) else os.path.dirname(fs_cand)
-    other_root = find_repo_root(probe_dir)
-    if not other_root:
-        return ""
-    if current_repo_root and norm_path(other_root) == norm_path(current_repo_root):
-        return ""
-    hmd = os.path.join(other_root, ".claude", "harness.md")
+    probe_cands = []
     try:
-        if os.path.isfile(hmd):
-            with open(hmd, encoding="utf-8", errors="ignore") as f:
-                m_lane = re.search(r"-\s*\*\*Lane:\*\*\s*`([^`]+)`", f.read(), re.I)
-            if m_lane:
-                ln = m_lane.group(1).strip().lower()
-                if ln and not any(ch in ln for ch in "<> "):
-                    return ln
+        real_cand = os.path.realpath(fs_cand)
+        if real_cand:
+            probe_cands.append(real_cand)
     except Exception:
         pass
+    if fs_cand not in probe_cands:
+        probe_cands.append(fs_cand)
+    for cand in probe_cands:
+        probe_dir = cand if os.path.isdir(cand) else os.path.dirname(cand)
+        other_root = find_repo_root(probe_dir)
+        if not other_root:
+            continue
+        if current_repo_root and norm_path(other_root) == norm_path(current_repo_root):
+            continue
+        hmd = os.path.join(other_root, ".claude", "harness.md")
+        try:
+            if os.path.isfile(hmd):
+                with open(hmd, encoding="utf-8", errors="ignore") as f:
+                    m_lane = re.search(r"-\s*\*\*Lane:\*\*\s*`([^`]+)`", f.read(), re.I)
+                if m_lane:
+                    ln = m_lane.group(1).strip().lower()
+                    if ln and not any(ch in ln for ch in "<> "):
+                        return ln
+        except Exception:
+            pass
     return ""
 
 
@@ -4544,7 +4554,7 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
         has_explicit_pat = any(
             a in ("-e", "-f", "--regexp", "--file")
             or a.startswith(("--regexp=", "--file=", "-e", "-f"))
-            or bool(re.match(r"^-[A-Za-z]*[ef]", a))
+            or bool(re.match(r"^-[inrvRlLwxcqhsbHoFEGPaU]+[ef]", a))
             for a in args
         )
         pos = []
@@ -4593,7 +4603,7 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
         has_explicit_pat = any(
             a in ("-e", "-f", "--regexp", "--file")
             or a.startswith(("--regexp=", "--file=", "-e", "-f"))
-            or bool(re.match(r"^-[A-Za-z]*[ef]", a))
+            or bool(re.match(r"^-[invlLwxcqhsbHoFPaUS.]+[ef]", a))
             for a in args
         )
         is_files_mode = "--files" in args

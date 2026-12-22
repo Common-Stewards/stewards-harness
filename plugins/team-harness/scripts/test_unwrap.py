@@ -5,10 +5,12 @@ Run: python plugins/team-harness/scripts/test_unwrap.py
 """
 import base64
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 import guard_actions as guard  # noqa: E402
@@ -897,6 +899,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             ("rg --regexp foo C:/parent", "C:/work/repo"),
             ("rg --file pat.txt C:/parent", "C:/work/repo"),
             ("rg -efoo C:/parent", "C:/work/repo"),
+            ("rg -gfoo.py needle", "C:/parent"),
+            ("rg -rfoo needle", "C:/parent"),
             ("grep -r --regexp foo C:/parent", "C:/work/repo"),
             ("grep -r -efoo C:/parent", "C:/work/repo"),
             ("tree /srv/parent", "/work/repo"),
@@ -922,6 +926,29 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
                 unwrap.check_no_access_in_shell(ac_ln, sn_ln, td, lane_only_cfg, raw_original_command=shell_cmd)[0],
                 "deny",
             )
+            # Symlink inside allowed repo pointing to file in disallowed repo must still be denied via realpath
+            allowed_repo = Path(td) / "allowed"
+            (allowed_repo / ".git").mkdir(parents=True)
+            (allowed_repo / ".claude").mkdir(parents=True)
+            (allowed_repo / ".claude" / "harness.md").write_text("- **Lane:** `org-a`\n", encoding="utf-8")
+            link_path = allowed_repo / "escape.txt"
+            lane_only_cfg2 = unwrap.GuardConfig(
+                lane_check_enabled=True,
+                allowed_lanes=["org-a"],
+                repo_root=str(allowed_repo),
+                repo_lane="org-a",
+            )
+            real_orig = os.path.realpath
+            with mock.patch(
+                "os.path.realpath",
+                side_effect=lambda p: str(secret_file) if os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(str(link_path))) else real_orig(p),
+            ):
+                link_cmd = f'cat "{link_path.as_posix()}"'
+                ac_lk, sn_lk, _ = unwrap.extract_wrapped_commands(link_cmd)
+                self.assertEqual(
+                    unwrap.check_no_access_in_shell(ac_lk, sn_lk, str(allowed_repo), lane_only_cfg2, raw_original_command=link_cmd)[0],
+                    "deny",
+                )
         # Nested allowed lane inside disallowed parent must allow recursive search
         nested_cfg = unwrap.GuardConfig(
             lane_check_enabled=True,
