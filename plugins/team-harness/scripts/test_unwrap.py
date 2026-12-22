@@ -677,6 +677,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import os; os.remove(b'C:/Windows/System32/cmd.exe')\"",
             "python -c \"import os; os.remove(os.path.join('staging', 'C:/Windows/win.ini'))\"",
             "python -c \"import os; p = 'tmp.txt'\nfor p in ['C:/Windows/win.ini']: os.remove(p)\"",
+            "python -c \"import os; p = 'C:/Windows/win.ini'\ndef helper():\n    p = 'tmp.txt'\nos.remove(p)\"",
+            "python -c \"import shutil; shutil.copymode('local.txt', '~/.ssh/config')\"",
             "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.write_text('{}')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",

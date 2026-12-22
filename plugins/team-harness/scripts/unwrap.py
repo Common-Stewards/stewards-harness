@@ -3284,13 +3284,38 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             for cond in node.ifs:
                 _visit(cond)
             return
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
-                env.pop(arg.arg, None)
-            if node.args.vararg:
-                env.pop(node.args.vararg.arg, None)
-            if node.args.kwarg:
-                env.pop(node.args.kwarg.arg, None)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            saved_env = dict(env)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
+                    env.pop(arg.arg, None)
+                if node.args.vararg:
+                    env.pop(node.args.vararg.arg, None)
+                if node.args.kwarg:
+                    env.pop(node.args.kwarg.arg, None)
+            for child in ast.iter_child_nodes(node):
+                _visit(child)
+                if verdict[0] == "deny":
+                    break
+            env.clear()
+            env.update(saved_env)
+            return
+        if isinstance(node, ast.If):
+            _visit(node.test)
+            pre_env = dict(env)
+            for stmt in node.body:
+                _visit(stmt)
+            body_env = dict(env)
+            env.clear()
+            env.update(pre_env)
+            for stmt in node.orelse:
+                _visit(stmt)
+            else_env = dict(env)
+            env.clear()
+            for k in set(body_env) & set(else_env):
+                if body_env[k] == else_env[k]:
+                    env[k] = body_env[k]
+            return
         if isinstance(node, ast.ExceptHandler) and node.name:
             env.pop(node.name, None)
         if isinstance(node, ast.Call):
@@ -3306,7 +3331,11 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 if _ast_open_is_writable(node, 1):
                     tgts = _resolve_arg_list(_ast_arg(node, 0, "file"))
                     _record(check_write_targets("python", tgts))
-            elif cname in ("shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "copy", "copy2", "copyfile", "copytree"):
+            elif cname in (
+                "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree",
+                "shutil.copymode", "shutil.copystat",
+                "copy", "copy2", "copyfile", "copytree", "copymode", "copystat",
+            ):
                 src_node = _ast_arg(node, 0, "src")
                 dst_node = _ast_arg(node, 1, "dst")
                 if src_node is not None and dst_node is not None:
