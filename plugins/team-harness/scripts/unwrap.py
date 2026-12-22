@@ -2296,6 +2296,31 @@ def _steering_ask_message(tier, area, verb_desc):
     return f"{verb_desc} `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes."
 
 
+def _effective_dest_paths(sources, dest, folder):
+    """Return [dest] plus `<dest>/<basename(src)>` when `dest` ends with a slash or is an existing directory."""
+    if not dest:
+        return []
+    paths = [dest]
+    dest_is_dir = dest.endswith(("/", "\\"))
+    if not dest_is_dir:
+        cleaned = _expand_home_vars(_strip_flag_prefix(dest))
+        fs_dest = to_windows(cleaned)
+        if not absolute(fs_dest) and folder:
+            fs_dest = os.path.join(to_windows(folder), fs_dest)
+        try:
+            dest_is_dir = os.path.isdir(fs_dest)
+        except Exception:
+            dest_is_dir = False
+    if dest_is_dir:
+        base_dest = dest.rstrip("/\\")
+        for src in sources or []:
+            src_clean = src.rstrip("/\\")
+            src_base = os.path.basename(src_clean.replace("\\", "/"))
+            if src_base and src_base not in (".", ".."):
+                paths.append(f"{base_dest}/{src_base}")
+    return paths
+
+
 def _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=None):
     """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or guarded steering files; allow on protected volumes/paths."""
     pending_ask = (None, "")
@@ -2313,8 +2338,8 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override, bran
         tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
-    if dest:
-        kind, label, _ = _match_protected_target(dest, folder, config)
+    for eff_dest in _effective_dest_paths(sources, dest, folder):
+        kind, label, _ = _match_protected_target(eff_dest, folder, config)
         if kind == "system":
             if _is_move_ask_system_target(label):
                 if not pending_ask[0]:
@@ -2324,7 +2349,7 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override, bran
                     )
             else:
                 return "deny", f"Blocked: `{head}` destination targets {label}."
-        tier, area = should_ask_steering_path(dest, folder, config, branch_of=branch_of)
+        tier, area = should_ask_steering_path(eff_dest, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` replacing"))
     return pending_ask
@@ -2406,9 +2431,9 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     _record_ask(("ask", f"This command writes to {cred_hit}; confirm before modifying SSH known hosts."))
                 _check_shell_write_steering(tgt, f"`{head}` writing")
         elif head in COPY_HEADS:
-            _, copy_dest = _extract_move_src_dst(head, tokens)
-            if copy_dest:
-                cred_verdict, cred_hit = _matches_strict_cred_dir(copy_dest, folder)
+            copy_srcs, copy_dest = _extract_move_src_dst(head, tokens)
+            for eff_dest in _effective_dest_paths(copy_srcs, copy_dest, folder):
+                cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
                 if cred_verdict == "deny":
                     return (
                         "deny",
@@ -2416,7 +2441,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     )
                 if cred_verdict == "ask":
                     _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
-                _check_shell_write_steering(copy_dest, f"`{head}` copying to")
+                _check_shell_write_steering(eff_dest, f"`{head}` copying to")
         elif head in ("sed", "sed.exe", "gsed"):
             if any(t == "--in-place" or t.startswith("--in-place=") or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]) for t in tokens[1:]):
                 for tgt in [t for t in strip_redirections(tokens)[1:] if not t.startswith("-")]:
@@ -2612,6 +2637,44 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
 
 
 _PURE_STR_LIT_RE = re.compile(r"""^\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")\s*$""")
+_VAR_ASSIGN_RE = re.compile(
+    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
+)
+
+
+def _extract_snippet_var_map(code):
+    """Map simple string variable assignments (`p = '...'`, `const p = "..."`) to lists of assigned literals."""
+    vmap = {}
+    for m in _VAR_ASSIGN_RE.finditer(code):
+        val = m.group(2) or m.group(3)
+        if val:
+            vmap.setdefault(m.group(1), []).append(val)
+    return vmap
+
+
+def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
+    """Resolve one call argument expression to candidate target path strings.
+
+    Returns exact pure literal or variable bindings when known; falls back to `all_lits`
+    when the expression cannot be resolved statically.
+    """
+    if not arg_expr or not arg_expr.strip():
+        return list(all_lits)
+    m_pure = _PURE_STR_LIT_RE.match(arg_expr)
+    if m_pure:
+        val = m_pure.group(1) or m_pure.group(2)
+        return [val] if val else []
+    ident = arg_expr.strip()
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+        if ident in var_map:
+            return list(var_map[ident])
+        return list(all_lits)
+    resolved = [a or b for a, b in lit_re.findall(arg_expr) if (a or b)]
+    no_quotes = lit_re.sub(" ", arg_expr)
+    for tok_id in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", no_quotes):
+        if tok_id in var_map:
+            resolved.extend(var_map[tok_id])
+    return resolved if resolved else list(all_lits)
 
 
 def _split_top_level_args(arg_str):
@@ -2683,12 +2746,18 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
     pending_ask = (None, "")
     for lang, code in snippets:
-        for expr_re, use_last_lit in write_target_exprs:
+        all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
+        var_map = _extract_snippet_var_map(code)
+        for expr_re, use_second_arg in write_target_exprs:
             for wm in expr_re.finditer(code):
-                expr_lits = [a or b for a, b in lit_re.findall(wm.group(1)) if (a or b)]
-                if not expr_lits:
-                    continue
-                target_lits = [expr_lits[-1]] if use_last_lit else [expr_lits[0]]
+                call_args = _split_top_level_args(wm.group(1))
+                if not call_args:
+                    target_lits = list(all_lits)
+                elif use_second_arg:
+                    dst_expr = call_args[1] if len(call_args) >= 2 else call_args[0]
+                    target_lits = _resolve_call_arg_targets(dst_expr, var_map, all_lits, lit_re)
+                else:
+                    target_lits = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re)
                 for lit in target_lits:
                     cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
                     if cred_verdict == "deny":
@@ -2708,50 +2777,58 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
         has_move = bool(fs_move_re.search(code))
         if not has_del and not has_move:
             continue
-        all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         if has_del:
             del_matches = list(fs_del_call_re.finditer(code))
             del_lits = []
-            del_fallback = not del_matches
-            for dm in del_matches:
-                call_args = _split_top_level_args(dm.group(1))
-                if not call_args:
-                    del_fallback = True
-                    continue
-                m_lit = _PURE_STR_LIT_RE.match(call_args[0])
-                if m_lit:
-                    del_lits.append(m_lit.group(1) or m_lit.group(2))
-                else:
-                    del_fallback = True
-            check_del = all_lits if del_fallback else del_lits
-            verdict = _check_delete_targets(check_del, lang, cwd, config, raw_original_command)
+            if not del_matches:
+                del_lits = list(all_lits)
+            else:
+                for dm in del_matches:
+                    call_args = _split_top_level_args(dm.group(1))
+                    if not call_args:
+                        del_lits.extend(all_lits)
+                    else:
+                        del_lits.extend(_resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re))
+            verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command)
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:
                 pending_ask = verdict
         if has_move:
             move_matches = list(fs_move_call_re.finditer(code))
-            move_lits = []
-            move_fallback = not move_matches
-            for mm in move_matches:
-                call_args = _split_top_level_args(mm.group(1))
-                if len(call_args) < 2:
-                    move_fallback = True
-                    continue
-                m0 = _PURE_STR_LIT_RE.match(call_args[0])
-                m1 = _PURE_STR_LIT_RE.match(call_args[1])
-                if m0 and m1:
-                    move_lits.extend([m0.group(1) or m0.group(2), m1.group(1) or m1.group(2)])
-                else:
-                    move_fallback = True
-            check_mv = all_lits if move_fallback else move_lits
-            verdict = _check_move_pair(
-                check_mv, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
-            )
-            if verdict[0] == "deny":
-                return verdict
-            if verdict[0] == "ask" and not pending_ask[0]:
-                pending_ask = verdict
+            if not move_matches:
+                verdict = _check_move_pair(
+                    all_lits, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                )
+                if verdict[0] == "deny":
+                    return verdict
+                if verdict[0] == "ask" and not pending_ask[0]:
+                    pending_ask = verdict
+            else:
+                for mm in move_matches:
+                    call_args = _split_top_level_args(mm.group(1))
+                    if len(call_args) < 2:
+                        mv_srcs = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re) if call_args else list(all_lits)
+                        verdict = _check_move_pair(
+                            mv_srcs, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                        )
+                    else:
+                        mv_srcs = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re)
+                        mv_dsts = _resolve_call_arg_targets(call_args[1], var_map, all_lits, lit_re)
+                        verdict = (None, "")
+                        for dst_cand in mv_dsts or [""]:
+                            v_pair = _check_move_pair(
+                                mv_srcs, dst_cand, f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+                            )
+                            if v_pair[0] == "deny":
+                                verdict = v_pair
+                                break
+                            if v_pair[0] == "ask" and not verdict[0]:
+                                verdict = v_pair
+                    if verdict[0] == "deny":
+                        return verdict
+                    if verdict[0] == "ask" and not pending_ask[0]:
+                        pending_ask = verdict
     return pending_ask
 
 

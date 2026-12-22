@@ -17,7 +17,7 @@ team-harness plugin (see `hooks/hooks.json`). It reads the hook's JSON on stdin 
 - nothing: the call goes ahead. Reads, drafts, moves/edits on protected volumes, and ordinary worktree edits
   are not slowed down.
 
-Fails closed (`deny`) when `STEWARDS_FAIL_CLOSED=1` or `guard.json` declares `noAccessPaths`, `allowedLanes`,
+Fails closed (`deny`) when `STEWARDS_FAIL_CLOSED=1` or `guard.json` declares non-empty/malformed `noAccessPaths`, `allowedLanes`,
 or fails JSON parsing; otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in
 non-interactive modes) on mutating/MCP tools. Needs Python 3.9+ and no third-party packages.
 """
@@ -562,93 +562,55 @@ def shell_decision(command, cwd, branch_of=current_branch, config=None):
 def _shell_decision_pass(command, cwd, branch_of, cfg):
     verdict = (None, "")
 
-    try:
-        all_cmds, interp_snippets, unwrap_flags = unwrap.extract_wrapped_commands(command)
-    except Exception:
-        all_cmds, interp_snippets, unwrap_flags = [command], [], []
+    all_cmds, interp_snippets, unwrap_flags = unwrap.extract_wrapped_commands(command)
 
     for fl in unwrap_flags:
         verdict = _pick_stricter(verdict, fl)
 
     if cfg.no_access_paths or (cfg.lane_check_enabled and cfg.lane_roots):
-        try:
-            verdict = _pick_stricter(
-                verdict,
-                unwrap.check_no_access_in_shell(
-                    all_cmds, interp_snippets, cwd, cfg, raw_original_command=command
-                ),
-            )
-        except Exception as exc:
-            verdict = _pick_stricter(
-                verdict,
-                ("deny", f"Blocked (fail-closed): shell path check failed ({type(exc).__name__})."),
-            )
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_no_access_in_shell(
+                all_cmds, interp_snippets, cwd, cfg, raw_original_command=command
+            ),
+        )
         if verdict[0] == "deny":
             return verdict
 
     steering_branch_of = branch_of if branch_of is not current_branch else None
 
     if interp_snippets:
-        try:
-            verdict = _pick_stricter(
-                verdict,
-                unwrap.check_interpreter_snippets(
-                    interp_snippets, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
-                ),
-            )
-        except Exception:
-            pass
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_interpreter_snippets(
+                interp_snippets, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+            ),
+        )
 
     for cmd in all_cmds:
         if "git" in cmd or "$" in cmd:
-            try:
-                if pushes_to_default(cmd, cwd, branch_of=branch_of, config=cfg):
-                    verdict = _pick_stricter(
-                        verdict,
-                        (
-                            "ask",
-                            "This pushes straight to the default branch, which skips review and, in the site "
-                            "repos, deploys. It needs a person's yes in this conversation. Otherwise push "
-                            "your own branch and open a pull request.",
-                        ),
-                    )
-            except Exception:
-                pass
+            if pushes_to_default(cmd, cwd, branch_of=branch_of, config=cfg):
+                verdict = _pick_stricter(
+                    verdict,
+                    (
+                        "ask",
+                        "This pushes straight to the default branch, which skips review and, in the site "
+                        "repos, deploys. It needs a person's yes in this conversation. Otherwise push "
+                        "your own branch and open a pull request.",
+                    ),
+                )
 
-        try:
-            verdict = _pick_stricter(verdict, _check_production_segments(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(
-                verdict,
-                unwrap.check_destructive_and_protected(
-                    cmd, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
-                ),
-            )
-        except Exception:
-            pass
-
-        try:
-            verdict = _pick_stricter(verdict, unwrap.check_shared_checkout(cmd, cwd, cfg))
-        except Exception:
-            pass
+        verdict = _pick_stricter(verdict, _check_production_segments(cmd))
+        verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
+        verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
+        verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
+        verdict = _pick_stricter(
+            verdict,
+            unwrap.check_destructive_and_protected(
+                cmd, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+            ),
+        )
+        verdict = _pick_stricter(verdict, unwrap.check_shared_checkout(cmd, cwd, cfg))
 
         if verdict[0] == "deny":
             break

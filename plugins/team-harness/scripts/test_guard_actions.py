@@ -1038,6 +1038,42 @@ class UnifiedGuards061Tests(unittest.TestCase):
             self.assertEqual(proc_ok.returncode, 0)
             self.assertEqual(proc_ok.stdout.strip(), "")
 
+    def test_shell_security_check_exception_propagates_to_scoped_fallback(self):
+        import io
+        from unittest import mock
+
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": "C:/repo", "permission_mode": "default"})
+        with tempfile.TemporaryDirectory() as td:
+            prev_cc = os.environ.get("CLAUDE_CONFIG_DIR")
+            prev_fc = os.environ.pop("STEWARDS_FAIL_CLOSED", None)
+            os.environ["CLAUDE_CONFIG_DIR"] = td
+            try:
+                def _boom(*_args, **_kwargs):
+                    raise RuntimeError("injected guard failure")
+
+                # Without strict isolation: interactive Bash exception surfaces to fallback -> ask
+                with mock.patch.object(unwrap, "check_destructive_and_protected", side_effect=_boom), \
+                     mock.patch.object(sys, "stdin", io.StringIO(payload)), \
+                     mock.patch.object(sys, "stdout", new_callable=io.StringIO) as out, \
+                     mock.patch.object(sys, "stderr", new_callable=io.StringIO):
+                    guard.main()
+                    self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "ask")
+
+                # With strict isolation (`noAccessPaths`): exception surfaces to fallback -> deny
+                (Path(td) / "guard.json").write_text(json.dumps({"noAccessPaths": ["C:/restricted"]}), encoding="utf-8")
+                with mock.patch.object(unwrap, "check_destructive_and_protected", side_effect=_boom), \
+                     mock.patch.object(sys, "stdin", io.StringIO(payload)), \
+                     mock.patch.object(sys, "stdout", new_callable=io.StringIO) as out:
+                    guard.main()
+                    self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "deny")
+            finally:
+                if prev_cc is None:
+                    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                else:
+                    os.environ["CLAUDE_CONFIG_DIR"] = prev_cc
+                if prev_fc is not None:
+                    os.environ["STEWARDS_FAIL_CLOSED"] = prev_fc
+
 
 if __name__ == "__main__":
     unittest.main()

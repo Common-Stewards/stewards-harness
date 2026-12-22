@@ -640,13 +640,32 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
         # Appending to ~/.ssh/known_hosts prompts (`ask`) rather than hard-denying
         self.assertEqual(run_shell("ssh-keyscan github.com >> ~/.ssh/known_hosts")[0], "ask")
 
-        # Mixed literal + variable interpreter deletes/moves still catch variable targets
+        # Mixed literal + variable interpreter deletes/moves and variable writes
         for cmd in (
             "python -c \"import os, shutil; os.remove('tmp.txt'); p = '~/.ssh'; shutil.rmtree(p)\"",
             "python -c \"import shutil; src = '~/.ssh/id_ed25519'; shutil.move(src, '/tmp/x')\"",
             "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
+            "python -c \"p = '~/.codex/auth.json'; open(p, 'w').write('{}')\"",
+            "node -e \"const p = '~/.grokbot/local-tool-approvals.json'; require('fs').writeFileSync(p, '{}')\"",
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+
+        for cmd in (
+            "python -c \"p = '.claude/settings.json'; open(p, 'w').write('{}')\"",
+            "node -e \"const p = '.claude/harness.md'; require('fs').writeFileSync(p, 'x')\"",
+            # Variable-based local delete + literal Windows system move -> ask (not false deny)
+            "python -c \"import os, shutil; p = 'tmp.txt'; os.remove(p); shutil.move('C:/Windows/foo', 'C:/tmp/foo')\"",
+            # Moving/copying an ordinary file into a directory destination checks <dest>/<basename(src)>
+            "mv staging/settings.json .claude/",
+            "cp staging/harness.md .claude/",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "ask", cmd)
+
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / ".git").mkdir()
+            (Path(td) / ".claude").mkdir()
+            for dir_cmd in ("mv staging/settings.json .claude", "cp staging/harness.md .claude"):
+                self.assertEqual(run_shell(dir_cmd, cwd=td)[0], "ask", dir_cmd)
 
         # Protected-branch shell/move/interpreter prose writes prompt (`ask`); feature branches pass
         for prose_cmd in (
