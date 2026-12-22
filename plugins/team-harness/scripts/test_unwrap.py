@@ -682,6 +682,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import shutil; shutil.copymode('local.txt', '~/.ssh/config')\"",
             "python -c \"import os; delete = os.remove; delete('C:/Windows/win.ini')\"",
             "ruby -e \"File.unlink('tmp.txt', 'C:/Windows/win.ini')\"",
+            "node -e \"let p='C:/Windows/win.ini'; if (false) p='tmp.txt'; require('fs').unlinkSync(p)\"",
             "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.write_text('{}')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",

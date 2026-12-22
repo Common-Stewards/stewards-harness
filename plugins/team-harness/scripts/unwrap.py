@@ -2865,17 +2865,17 @@ def _extract_snippet_assignments(code):
 
 
 def _var_state_before(assigns, call_pos):
-    """Return `(var_map, path_vars)` using only assignments occurring before `call_pos`."""
-    latest = {}
+    """Return `(var_map, path_vars)` accumulating all values assigned to each variable before `call_pos`."""
+    vals = {}
     path_vars = set()
     for pos, name, val, is_path in assigns:
         if pos < call_pos:
-            latest[name] = [val]
+            bucket = vals.setdefault(name, [])
+            if val not in bucket:
+                bucket.append(val)
             if is_path:
                 path_vars.add(name)
-            else:
-                path_vars.discard(name)
-    return latest, path_vars
+    return vals, path_vars
 
 
 def _var_map_before(assigns, call_pos):
