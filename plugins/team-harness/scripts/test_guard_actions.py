@@ -442,9 +442,11 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 ("Grep", {"path": str(td), "glob": "package.json", "pattern": "secret"}),
                 ("Grep", {"path": str(td), "glob": "{restricted-org,allowed-work}/**", "pattern": "secret"}),
                 ("Grep", {"path": str(td), "glob": "allowed-work/** restricted-org/**", "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "allowed-work/../restricted-org/**", "pattern": "secret"}),
                 ("Glob", {"path": str(td), "pattern": "**/*.md"}),
                 ("Glob", {"path": str(td), "pattern": "restrict*/**"}),
                 ("Glob", {"path": str(td), "pattern": "{restricted-org,allowed-work}/**"}),
+                ("Glob", {"path": str(td), "pattern": "allowed-work/../restricted-org/**"}),
                 ("Bash", {"command": f'grep -r secret "{td}"'}),
                 ("Bash", {"command": f'grep -r secret "{td}"/*'}),
                 ("Bash", {"command": f'cd "{td}" && grep -rn secret *'}),
@@ -452,6 +454,9 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 ("Bash", {"command": f'rg -g package.json secret "{td}"'}),
                 ("Bash", {"command": f'find "{td}"/* -name "*.md"'}),
                 ("PowerShell", {"command": f'Get-ChildItem "{td}\\*" -Recurse'}),
+                ("PowerShell", {"command": f'ls -recurse "{td}"'}),
+                ("PowerShell", {"command": f'ls "{td}" -r'}),
+                ("PowerShell", {"command": f'gci "{td}" -Recurse:$true'}),
             ]:
                 dec_anc, _ = guard.decide({"tool_name": tool, "tool_input": inp, "cwd": str(work)}, config=cfg)
                 self.assertEqual(dec_anc, "deny", f"ancestor search {tool} {inp}")
@@ -576,6 +581,10 @@ class UnifiedGuards061Tests(unittest.TestCase):
 
         for git_cmd in (
             'git -C C:/target-repo --git-dir=.git push',
+            'git --git-dir=.git -C C:/target-repo push',
+            'GIT_DIR=.git git -C C:/target-repo push',
+            'export GIT_DIR=C:/target-repo/.git; git push',
+            "$env:GIT_DIR='C:/target-repo/.git'; git push",
             'git -C C:/target-repo --work-tree=. push',
             'git --git-dir=C:/target-repo/.git --work-tree=C:/other push',
             'GIT_DIR=C:/target-repo/.git git push',
@@ -595,6 +604,8 @@ class UnifiedGuards061Tests(unittest.TestCase):
                     f'rm -f "{custom_cc}/guard.json"',
                     f'echo "{{}}" > "{custom_cc}/guard.json"',
                     'echo "{}" >| "$CLAUDE_CONFIG_DIR/guard.json"',
+                    'rm -f "${env:CLAUDE_CONFIG_DIR}/guard.json"',
+                    'cd "$CLAUDE_CONFIG_DIR" && rm guard.json',
                 ):
                     self.assertEqual(
                         guard.shell_decision(cc_cmd, "C:/repo", config=unwrap.GuardConfig())[0],

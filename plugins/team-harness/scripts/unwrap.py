@@ -49,13 +49,13 @@ def absolute(path):
 
 
 def _expand_home_vars(path_str):
-    """Expand ~, $HOME, $env:USERPROFILE, and $CLAUDE_CONFIG_DIR in path targets."""
+    """Expand ~, $HOME, ${env:USERPROFILE}, and ${env:CLAUDE_CONFIG_DIR} in path targets."""
     if not path_str:
         return path_str
     cdir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
     if cdir:
         path_str = re.sub(
-            r"^(?:\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=[/\\]|$)",
+            r"^(?:\$\{env:CLAUDE_CONFIG_DIR\}|\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=[/\\]|$)",
             lambda _: cdir,
             path_str,
             flags=re.I,
@@ -64,7 +64,7 @@ def _expand_home_vars(path_str):
     if path_str == "~" or path_str.startswith("~/") or path_str.startswith("~\\"):
         return os.path.expanduser(path_str)
     return re.sub(
-        r"^(?:\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\]|$)",
+        r"^(?:\$\{env:USERPROFILE\}|\$\{env:HOME\}|\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\]|$)",
         lambda _: home_dir,
         path_str,
         flags=re.I,
@@ -132,7 +132,7 @@ def _strip_flag_prefix(token):
 
 
 def _expand_home_anywhere(text):
-    """Expand ~, $HOME, ${HOME}, $env:USERPROFILE, %USERPROFILE%, %HOMEPATH%, $CLAUDE_CONFIG_DIR anywhere in text."""
+    """Expand ~, $HOME, ${env:USERPROFILE}, %USERPROFILE%, ${env:CLAUDE_CONFIG_DIR} anywhere in text."""
     if not text:
         return ""
     out = text
@@ -140,14 +140,14 @@ def _expand_home_anywhere(text):
     if cdir:
         cdir_slash = cdir.replace("\\", "/")
         out = re.sub(
-            r"(?:\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=[/\\'\";\s]|$)",
+            r"(?:\$\{env:CLAUDE_CONFIG_DIR\}|\$\{CLAUDE_CONFIG_DIR\}|\$CLAUDE_CONFIG_DIR|\$env:CLAUDE_CONFIG_DIR|%CLAUDE_CONFIG_DIR%)(?=[/\\'\";\s]|$)",
             lambda _: cdir_slash,
             out,
             flags=re.I,
         )
     home_dir = os.path.expanduser("~").replace("\\", "/")
     out = re.sub(
-        r"(?:\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\'\";\s]|$)",
+        r"(?:\$\{env:USERPROFILE\}|\$\{env:HOME\}|\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\'\";\s]|$)",
         lambda _: home_dir,
         out,
         flags=re.I,
@@ -2114,9 +2114,9 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             continue
         head = basename_lower(tokens[0])
 
-        # Track cd / pushd / Set-Location within compound commands
+        # Track cd / pushd / Set-Location within compound commands (expanding home and CLAUDE_CONFIG_DIR vars)
         if head in ("cd", "pushd", "set-location", "sl") and len(tokens) > 1:
-            tgt = to_windows(tokens[-1])
+            tgt = to_windows(_expand_home_vars(_strip_flag_prefix(tokens[-1])))
             folder = tgt if absolute(tgt) else os.path.join(folder, tgt)
             pipe_gci_targets = []
             continue
@@ -2750,15 +2750,14 @@ _GREP_VALUE_FLAGS = {
 def non_wildcard_dir_prefix(glob_str):
     """Return literal leading directory segments ONLY when a single positive glob narrows to a subdirectory.
 
-    Returns '' for bare filenames (`package.json`), negations (`!foo/**`), brace/multi-pattern globs
-    (`{a,b}/**`, `a/**,b/**`, `a/** b/**`), or wildcard first segments (`restrict*/**`).
+    Returns '' for bare filenames (`package.json`), negations (`!foo/**`), parent traversal (`..`),
+    brace/multi-pattern globs (`{a,b}/**`, `a/**,b/**`, `a/** b/**`), or wildcard first segments.
     """
     if not isinstance(glob_str, str):
         return ""
     s = glob_str.strip()
     if not s or s.startswith("!") or any(ch in s for ch in "{},;"):
         return ""
-    # Reject whitespace-separated multiple glob patterns (`allowed/** restricted/**`)
     ws_parts = s.split()
     if len(ws_parts) > 1 and sum(1 for w in ws_parts if any(c in w for c in "/*?[")) > 1:
         return ""
@@ -2766,6 +2765,8 @@ def non_wildcard_dir_prefix(glob_str):
     if "/" not in p_clean:
         return ""
     raw_parts = p_clean.split("/")
+    if any(part == ".." for part in raw_parts):
+        return ""
     dir_candidates = raw_parts[:-1]
     parts = []
     for idx, part in enumerate(dir_candidates):
@@ -2808,10 +2809,36 @@ def _trim_wildcard_search_root(raw_root, folder):
     return "/".join(kept)
 
 
-def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder):
-    """Resolve `(repo_dir, work_dir, sub)` honoring cumulative `-C`, `--git-dir`, `--work-tree`, and `GIT_DIR`."""
-    env_git_dir = ""
-    env_work_tree = ""
+def update_git_env_state(seg, raw_tokens, git_env):
+    """Track standalone `$env:GIT_DIR=...` / `export GIT_DIR=...` / `GIT_DIR=...` across statements."""
+    s = seg.strip()
+    m_ps = re.match(r"^\$(?:\{)?env:(GIT_DIR|GIT_WORK_TREE)(?:\})?\s*=\s*(.+)$", s, re.I)
+    if m_ps:
+        git_env[m_ps.group(1).upper()] = _unquote_literal(m_ps.group(2))
+        return True
+    if raw_tokens and basename_lower(raw_tokens[0]) == "export":
+        for tok in raw_tokens[1:]:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                if k in ("GIT_DIR", "GIT_WORK_TREE"):
+                    git_env[k] = _unquote_literal(v)
+        return True
+    if len(raw_tokens) == 1 and "=" in raw_tokens[0]:
+        k, v = raw_tokens[0].split("=", 1)
+        if k in ("GIT_DIR", "GIT_WORK_TREE"):
+            git_env[k] = _unquote_literal(v)
+            return True
+    return False
+
+
+def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder, git_env=None):
+    """Resolve `(repo_dir, work_dir, sub)` honoring cumulative `-C`, `--git-dir`, `--work-tree`, and `GIT_DIR`.
+
+    Real `git` applies all `-C` flags first and resolves relative `--git-dir`, `--work-tree`, `GIT_DIR`,
+    and `GIT_WORK_TREE` values against the resulting `cur_c` directory.
+    """
+    env_git_dir = (git_env or {}).get("GIT_DIR", "")
+    env_work_tree = (git_env or {}).get("GIT_WORK_TREE", "")
     for rt in raw_tokens:
         if rt.startswith("GIT_DIR="):
             env_git_dir = _unquote_literal(rt.split("=", 1)[1])
@@ -2819,8 +2846,8 @@ def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder):
             env_work_tree = _unquote_literal(rt.split("=", 1)[1])
 
     cur_c = folder
-    explicit_git_dir = ""
-    explicit_work_tree = ""
+    raw_git_dir = ""
+    raw_work_tree = ""
     i = 1
     while i < len(stripped_tokens) and stripped_tokens[i].startswith("-"):
         opt = stripped_tokens[i]
@@ -2835,23 +2862,19 @@ def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder):
             i += 1
             continue
         if opt == "--git-dir" and i + 1 < len(stripped_tokens):
-            g_val = to_windows(_expand_home_vars(stripped_tokens[i + 1]))
-            explicit_git_dir = g_val if (absolute(g_val) or not cur_c) else os.path.join(cur_c, g_val)
+            raw_git_dir = stripped_tokens[i + 1]
             i += 2
             continue
         if opt.startswith("--git-dir="):
-            g_val = to_windows(_expand_home_vars(opt.split("=", 1)[1]))
-            explicit_git_dir = g_val if (absolute(g_val) or not cur_c) else os.path.join(cur_c, g_val)
+            raw_git_dir = opt.split("=", 1)[1]
             i += 1
             continue
         if opt == "--work-tree" and i + 1 < len(stripped_tokens):
-            w_val = to_windows(_expand_home_vars(stripped_tokens[i + 1]))
-            explicit_work_tree = w_val if (absolute(w_val) or not cur_c) else os.path.join(cur_c, w_val)
+            raw_work_tree = stripped_tokens[i + 1]
             i += 2
             continue
         if opt.startswith("--work-tree="):
-            w_val = to_windows(_expand_home_vars(opt.split("=", 1)[1]))
-            explicit_work_tree = w_val if (absolute(w_val) or not cur_c) else os.path.join(cur_c, w_val)
+            raw_work_tree = opt.split("=", 1)[1]
             i += 1
             continue
         if opt in ("-c", "--namespace", "--super-prefix") and i + 1 < len(stripped_tokens):
@@ -2861,15 +2884,13 @@ def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder):
 
     sub = stripped_tokens[i] if i < len(stripped_tokens) else ""
 
-    if not explicit_git_dir and env_git_dir:
-        g_val = to_windows(_expand_home_vars(env_git_dir))
-        explicit_git_dir = g_val if (absolute(g_val) or not folder) else os.path.join(folder, g_val)
-    if not explicit_work_tree and env_work_tree:
-        w_val = to_windows(_expand_home_vars(env_work_tree))
-        explicit_work_tree = w_val if (absolute(w_val) or not folder) else os.path.join(folder, w_val)
+    eff_git_raw = raw_git_dir or env_git_dir
+    eff_wt_raw = raw_work_tree or env_work_tree
 
-    if explicit_git_dir:
-        gd_norm = os.path.normpath(explicit_git_dir)
+    if eff_git_raw:
+        g_val = to_windows(_expand_home_vars(eff_git_raw))
+        resolved_gd = g_val if (absolute(g_val) or not cur_c) else os.path.join(cur_c, g_val)
+        gd_norm = os.path.normpath(resolved_gd)
         if basename_lower(gd_norm) == ".git":
             repo_dir = os.path.dirname(gd_norm) or gd_norm
         else:
@@ -2877,7 +2898,13 @@ def resolve_git_Invocation_dirs(raw_tokens, stripped_tokens, folder):
     else:
         repo_dir = cur_c
 
-    work_dir = os.path.normpath(explicit_work_tree) if explicit_work_tree else ""
+    if eff_wt_raw:
+        w_val = to_windows(_expand_home_vars(eff_wt_raw))
+        resolved_wt = w_val if (absolute(w_val) or not cur_c) else os.path.join(cur_c, w_val)
+        work_dir = os.path.normpath(resolved_wt)
+    else:
+        work_dir = ""
+
     return repo_dir, work_dir, sub
 
 
@@ -2892,7 +2919,10 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
         return [_trim_wildcard_search_root(p, folder) for p in (pos or [folder or "."])]
     if head in ("ls", "ls.exe"):
         is_rec = any(
-            a == "--recursive" or (a.startswith("-") and not a.startswith("--") and "R" in a[1:])
+            a == "--recursive"
+            or (a.startswith("-") and not a.startswith("--") and "R" in a[1:])
+            or re.fullmatch(r"-(?:r|re|rec|recu|recur|recurs|recurse)(?::\$?true)?", a, re.I)
+            or re.fullmatch(r"-depth(?::\d+)?", a, re.I)
             for a in args
         )
         if not is_rec:
@@ -2900,7 +2930,9 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
         return [_trim_wildcard_search_root(p, folder) for p in (_extract_gci_targets(cleaned) or [folder or "."])]
     if head in ("get-childitem", "gci", "dir"):
         is_rec = any(
-            re.fullmatch(r"-(?:r|re|rec|recu|recur|recurs|recurse|s)", a, re.I) or a.lower() == "/s"
+            re.fullmatch(r"-(?:r|re|rec|recu|recur|recurs|recurse|s)(?::\$?true)?", a, re.I)
+            or re.fullmatch(r"-depth(?::\d+)?", a, re.I)
+            or a.lower() == "/s"
             for a in args
         )
         if not is_rec:

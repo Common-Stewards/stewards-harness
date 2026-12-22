@@ -207,8 +207,11 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
     """True when `command` holds a git push that would update main/master or configured protected branches."""
     protected_branches = PROTECTED | (set(config.protected_branches) if config else set())
     folder = cwd
+    git_env = {}
     for seg, next_op in unwrap.iter_expanded_segments(command):
         raw = unwrap.tokenize_cmd(seg)
+        if unwrap.update_git_env_state(seg, raw, git_env):
+            continue
         w = unwrap.strip_command_prefixes(raw)
         if not w:
             continue
@@ -219,7 +222,7 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
         if head in ("git", "git.exe") and "push" in w[1:] and unwrap.ran_through_xargs(raw):
             return True                                       # refspecs arrive on stdin; can't tell
         if head in ("cd", "pushd", "set-location", "sl") and len(w) > 1:
-            target = to_windows(w[-1])
+            target = to_windows(unwrap._expand_home_vars(unwrap._strip_flag_prefix(w[-1])))
             folder = target if absolute(target) else os.path.join(folder, target)
             continue
         if head in unwrap.NON_WRAPPER_TEXT_HEADS and next_op != "|":
@@ -228,7 +231,7 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
             continue
 
         # Parse global git options before subcommand (-C, --git-dir, --work-tree, GIT_DIR=, -c alias.<x>=...)
-        where, _, _ = unwrap.resolve_git_Invocation_dirs(raw, w, folder)
+        where, _, _ = unwrap.resolve_git_Invocation_dirs(raw, w, folder, git_env=git_env)
         aliases = {}
         i = 1
         while i < len(w) and w[i].startswith("-"):
