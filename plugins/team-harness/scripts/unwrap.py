@@ -149,7 +149,7 @@ def norm_real_paths(raw_target, cwd=""):
         fs_cand = to_windows(expanded)
         if not absolute(fs_cand) and cwd:
             fs_cand = os.path.join(to_windows(cwd), fs_cand)
-        if absolute(fs_cand) and not any(ch in fs_cand for ch in "*?<>|"):
+        if os.path.isabs(fs_cand) and not any(ch in fs_cand for ch in "*?<>|"):
             rp = norm_path(os.path.realpath(fs_cand))
             if rp and rp not in out:
                 out.append(rp)
@@ -239,7 +239,10 @@ def find_repo_root(cwd):
     """Walk up from cwd to locate the nearest directory containing `.git` (file or dir)."""
     if not cwd:
         return ""
-    cur = os.path.abspath(to_windows(cwd))
+    w = to_windows(cwd)
+    if os.name != "nt" and re.match(r"^[A-Za-z]:[/\\]", w):
+        return ""
+    cur = os.path.abspath(w)
     for _ in range(30):
         if os.path.exists(os.path.join(cur, ".git")):
             return cur

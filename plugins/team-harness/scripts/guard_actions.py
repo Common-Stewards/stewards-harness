@@ -723,11 +723,14 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg):
             fs_target = unwrap.to_windows(cleaned)
             if not unwrap.absolute(fs_target) and cwd:
                 fs_target = os.path.join(unwrap.to_windows(cwd), fs_target)
-            try:
-                real_target = os.path.realpath(fs_target)
-            except Exception:
-                real_target = fs_target
-            target_repo_root = unwrap.norm_path(unwrap.find_repo_root(os.path.dirname(real_target)))
+            if os.path.isabs(fs_target):
+                try:
+                    real_target = os.path.realpath(fs_target)
+                except Exception:
+                    real_target = fs_target
+                target_repo_root = unwrap.norm_path(unwrap.find_repo_root(os.path.dirname(real_target)))
+            else:
+                target_repo_root = ""
             eff_root = target_repo_root or unwrap.norm_path(cfg.repo_root or cwd)
 
             in_repo_claude = bool(eff_root and unwrap.is_under(cand, eff_root + "/.claude"))
