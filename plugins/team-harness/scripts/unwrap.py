@@ -1441,7 +1441,7 @@ def extract_wrapped_commands(command, depth=0):
     for hdr, body in heredoc_entries:
         hd_by_line.setdefault(hdr.strip(), []).append(body)
 
-    segs = list(iter_expanded_segments(stripped_cmd))
+    segs = list(iter_expanded_segments(command))
     for idx, (seg, next_op) in enumerate(segs):
         raw_tokens = tokenize_cmd(seg)
         tokens = strip_command_prefixes(raw_tokens)
@@ -1461,10 +1461,11 @@ def extract_wrapped_commands(command, depth=0):
         # Heredoc body dispatch when this segment opened `<<EOF`
         matching_bodies = []
         for hdr_line, bodies in list(hd_by_line.items()):
-            if seg.strip() in hdr_line or hdr_line in seg.strip():
+            if bodies and (seg.strip() in hdr_line or hdr_line in seg.strip()):
                 if _find_unquoted_heredoc(seg):
-                    matching_bodies.extend(bodies)
-                    hd_by_line.pop(hdr_line, None)
+                    matching_bodies.append(bodies.pop(0))
+                    if not bodies:
+                        hd_by_line.pop(hdr_line, None)
                     break
 
         if matching_bodies:
@@ -2917,6 +2918,7 @@ def _var_state_before(assigns, call_pos):
             if val is None:
                 unknown.add(name)
                 vals.pop(name, None)
+                path_vars.discard(name)
                 continue
             if name in unknown:
                 continue
@@ -3310,7 +3312,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             vals = [ba[k] for ba in branch_as if k in ba]
             if vals and len(vals) == len(branch_as) and all(v == vals[0] for v in vals):
                 merged[k] = vals[0]
-            elif k not in merged and vals:
+            elif k not in merged and k not in ("open", "os", "io", "shutil", "pathlib", "Path") and vals:
                 merged[k] = vals[0]
         return merged
 
@@ -3635,7 +3637,7 @@ def _resolve_snippet_cwds(all_cmds, snippets, cwd):
         for hdr, body in heredoc_entries:
             hd_by_line.setdefault(hdr.strip(), []).append(body)
         folder = to_windows(default_cwd) if default_cwd else ""
-        for seg, _ in iter_expanded_segments(stripped_cmd):
+        for seg, _ in iter_expanded_segments(cmd):
             tokens = strip_command_prefixes(tokenize_cmd(seg))
             if not tokens:
                 continue
@@ -3648,10 +3650,11 @@ def _resolve_snippet_cwds(all_cmds, snippets, cwd):
                 continue
             matching_bodies = []
             for hdr_line, bodies in list(hd_by_line.items()):
-                if seg.strip() in hdr_line or hdr_line in seg.strip():
+                if bodies and (seg.strip() in hdr_line or hdr_line in seg.strip()):
                     if _find_unquoted_heredoc(seg):
-                        matching_bodies.extend(bodies)
-                        hd_by_line.pop(hdr_line, None)
+                        matching_bodies.append(bodies.pop(0))
+                        if not bodies:
+                            hd_by_line.pop(hdr_line, None)
                         break
             for body in matching_bodies:
                 if _is_python_bin(head):
@@ -4538,7 +4541,9 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
                 is_rec = True
         if not is_rec:
             return []
-        has_explicit_pat = any(a in ("-e", "-f") or a.startswith(("--regexp=", "--file=")) for a in args)
+        has_explicit_pat = any(
+            a in ("-e", "-f", "--regexp", "--file") or a.startswith(("--regexp=", "--file=")) for a in args
+        )
         pos = []
         i = 0
         while i < len(args):
@@ -4582,7 +4587,9 @@ def _extract_recursive_shell_search_roots(head, tokens, folder):
             paths = search_paths + (pos[1:] if len(pos) >= 2 else [])
             return [_trim_wildcard_search_root(p, folder) for p in (paths or [folder or "."])]
         # rg / ag / ack
-        has_explicit_pat = any(a in ("-e", "-f") or a.startswith(("--regexp=", "--file=")) for a in args)
+        has_explicit_pat = any(
+            a in ("-e", "-f", "--regexp", "--file") or a.startswith(("--regexp=", "--file=")) for a in args
+        )
         is_files_mode = "--files" in args
         pos = []
         globs = []

@@ -872,6 +872,34 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             run_shell("python -c \"import os\ndef f():\n import math as os\nos.remove('~/.ssh/config')\"")[0],
             "deny",
         )
+        # Branch-only alias must not shadow built-in `open`
+        self.assertEqual(
+            run_shell("python -c \"if False:\n import math as open\nopen('.claude/settings.json', 'w')\"")[0],
+            "ask",
+        )
+        # Repeated identical heredoc headers across a directory change keep per-occurrence cwd
+        rep_hd = (
+            "python - <<'EOF'\nprint('ok')\nEOF\n"
+            "cd ~/.ssh\n"
+            "python - <<'EOF'\nopen('config', 'w').write('x')\nEOF"
+        )
+        self.assertEqual(run_shell(rep_hd)[0], "deny")
+        # Regex fallback when Path var is reassigned an unresolved expr must not raise KeyError
+        res_re = unwrap.check_interpreter_snippets(
+            [("python", "p = Path('a.txt')\np = get_path()\np.open('w'); def broken(:")],
+            "C:/work/repo",
+            unwrap.GuardConfig(),
+        )
+        self.assertIsNone(res_re[0])
+        # rg/grep --regexp and --file flags preserve the following search root
+        nap_cfg = unwrap.GuardConfig(no_access_paths=["c:/parent/secret"])
+        for rg_cmd in ("rg --regexp foo C:/parent", "rg --file pat.txt C:/parent", "grep -r --regexp foo C:/parent"):
+            ac_rg, sn_rg, _ = unwrap.extract_wrapped_commands(rg_cmd)
+            self.assertEqual(
+                unwrap.check_no_access_in_shell(ac_rg, sn_rg, "C:/work/repo", nap_cfg, raw_original_command=rg_cmd)[0],
+                "deny",
+                rg_cmd,
+            )
         # Nested allowed lane inside disallowed parent must allow recursive search
         nested_cfg = unwrap.GuardConfig(
             lane_check_enabled=True,
