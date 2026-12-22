@@ -23,13 +23,25 @@ _VOLUME_CACHE = None
 
 
 def to_windows(path):
-    """Convert Git Bash /c/foo paths to C:/foo on Windows."""
+    """Normalize Windows device/UNC localhost prefixes and Git Bash /c/foo paths to C:/foo."""
     if not path:
         return path
-    m = re.match(r"^/([A-Za-z])(/.*)?$", path)
+    p = str(path)
+    # Strip Win32 extended-length prefix: \\?\UNC\server\share -> \\server\share, \\?\C:\foo -> C:\foo
+    m_unc = re.match(r"^(?:\\\\\?\\|//\?/)UNC[/\\](.+)$", p, re.I)
+    if m_unc:
+        p = "\\\\" + m_unc.group(1)
+    else:
+        p = re.sub(r"^(?:\\\\\?\\|//\?/)(?=[A-Za-z]:[/\\])", "", p)
+    # Convert administrative localhost UNC share \\localhost\c$\foo or //127.0.0.1/c$/foo -> C:/foo
+    m_admin = re.match(r"^(?:\\\\|//)(?:localhost|127\.0\.0\.1)[/\\]([A-Za-z])\$[/\\]?(.*)$", p, re.I)
+    if m_admin:
+        rest = m_admin.group(2).replace("\\", "/")
+        return f"{m_admin.group(1).upper()}:/{rest}"
+    m = re.match(r"^/([A-Za-z])(/.*)?$", p)
     if m and os.name == "nt":
         return f"{m.group(1).upper()}:{m.group(2) or '/'}"
-    return path
+    return p
 
 
 def absolute(path):
@@ -338,10 +350,25 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                         for raw_p in raw_nap:
                             if not raw_p:
                                 continue
-                            for cand in norm_real_paths(str(raw_p)):
-                                if cand and cand not in seen_nap:
-                                    seen_nap.add(cand)
-                                    cfg.no_access_paths.append(cand)
+                            s_raw = str(raw_p).strip()
+                            if "*" in s_raw:
+                                p_norm = norm_path(_expand_home_vars(s_raw))
+                                if p_norm and p_norm not in seen_nap:
+                                    seen_nap.add(p_norm)
+                                    cfg.no_access_paths.append(p_norm)
+                                static_head, star_tail = s_raw.split("*", 1)
+                                static_dir = static_head.rstrip("/\\")
+                                if static_dir:
+                                    for rp_head in norm_real_paths(static_dir):
+                                        rebuilt = norm_path(rp_head + "/*" + star_tail)
+                                        if rebuilt and rebuilt not in seen_nap:
+                                            seen_nap.add(rebuilt)
+                                            cfg.no_access_paths.append(rebuilt)
+                            else:
+                                for cand in norm_real_paths(s_raw):
+                                    if cand and cand not in seen_nap:
+                                        seen_nap.add(cand)
+                                        cfg.no_access_paths.append(cand)
             except Exception as exc:
                 if not cfg.config_error:
                     cfg.config_error = f"Error loading {guard_json}: {exc}"
@@ -2568,19 +2595,56 @@ def resolve_effective_lane(cwd, target_paths, config):
     return eff_lane, ""
 
 
+def _matches_nap_entry(cand_norm, nap_pattern):
+    """True when `cand_norm` is equal to or inside `nap_pattern` (supporting `*` single-segment wildcards)."""
+    if not cand_norm or not nap_pattern:
+        return False
+    if "*" not in nap_pattern:
+        return is_under(cand_norm, nap_pattern)
+    pat_clean = nap_pattern.rstrip("/")
+    regex = "^" + "[^/]+".join(re.escape(part) for part in pat_clean.split("*")) + r"(?:/|$)"
+    return bool(re.match(regex, cand_norm))
+
+
+def _is_ancestor_of_pattern(cand_norm, pattern_norm):
+    """True when directory `cand_norm` equals or is a parent directory containing `pattern_norm`."""
+    if not cand_norm or not pattern_norm:
+        return False
+    if _matches_nap_entry(cand_norm, pattern_norm):
+        return True
+    if cand_norm == "/" and pattern_norm.startswith("/"):
+        return True
+    c_segs = [s for s in cand_norm.rstrip("/").split("/") if s]
+    p_segs = [s for s in pattern_norm.rstrip("/").split("/") if s]
+    if not c_segs or len(c_segs) > len(p_segs):
+        return False
+    return all(ps == "*" or cs == ps for cs, ps in zip(c_segs, p_segs))
+
+
 def match_no_access_path(raw_target, cwd, config):
-    """Return the matched normalized `noAccessPaths` prefix for `raw_target`, or ''."""
+    """Return the matched normalized `noAccessPaths` pattern for `raw_target`, or ''."""
     if not raw_target or not config or not config.no_access_paths:
         return ""
     for cand in norm_real_paths(raw_target, cwd=cwd):
         for nap in config.no_access_paths:
-            if is_under(cand, nap):
+            if _matches_nap_entry(cand, nap):
                 return nap
     return ""
 
 
-def check_no_access_paths(targets, cwd, config):
-    """Return ('deny', reason) if `cwd` or any target in `targets` hits `config.no_access_paths`."""
+def match_ancestor_no_access_path(raw_search_root, cwd, config):
+    """Return a `noAccessPaths` entry located inside `raw_search_root` (parent-folder recursive search check)."""
+    if not raw_search_root or not config or not config.no_access_paths:
+        return ""
+    for cand in norm_real_paths(raw_search_root, cwd=cwd):
+        for nap in config.no_access_paths:
+            if _is_ancestor_of_pattern(cand, nap):
+                return nap
+    return ""
+
+
+def check_no_access_paths(targets, cwd, config, search_roots=None):
+    """Return ('deny', reason) if `cwd`, `targets`, or recursive `search_roots` hit `config.no_access_paths`."""
     if not config or not config.no_access_paths:
         return None, ""
     if cwd:
@@ -2597,7 +2661,178 @@ def check_no_access_paths(targets, cwd, config):
                 "deny",
                 f"Blocked (noAccessPaths): target '{tgt}' resolves inside restricted path ({hit}).",
             )
+    for sroot in search_roots or []:
+        hit_anc = match_ancestor_no_access_path(sroot, cwd, config)
+        if hit_anc:
+            return (
+                "deny",
+                f"Blocked (noAccessPaths): recursive search root '{sroot}' contains restricted path ({hit_anc}). "
+                "Narrow the search path or glob to a non-restricted subdirectory.",
+            )
     return None, ""
+
+
+def check_search_roots_lane_isolation(search_roots, cwd, config):
+    """Deny recursive searches starting above any disallowed `laneRoots` directory."""
+    if not config or not config.lane_check_enabled or not config.lane_roots:
+        return None, ""
+    for sroot in search_roots or []:
+        for cand in norm_real_paths(sroot, cwd=cwd):
+            # Check if search root itself resolves to a disallowed lane
+            own_lane = _single_norm_lane(cand, config.lane_roots)
+            if own_lane and own_lane not in config.allowed_lanes:
+                return (
+                    "deny",
+                    f"Blocked (lane isolation): search root '{sroot}' belongs to lane '{own_lane}' "
+                    f"(allowedLanes={config.allowed_lanes}).",
+                )
+            # Check if search root is an ancestor of any disallowed lane root
+            for prefix, lane in config.lane_roots.items():
+                if lane not in config.allowed_lanes and _is_ancestor_of_pattern(cand, prefix):
+                    return (
+                        "deny",
+                        f"Blocked (lane isolation): recursive search root '{sroot}' spans disallowed lane '{lane}' ({prefix}). "
+                        "Narrow the search path to an allowed repository.",
+                    )
+    return None, ""
+
+
+_ALWAYS_RECURSIVE_SEARCH_HEADS = {
+    "rg", "rg.exe", "ripgrep", "ag", "ack", "fd", "fd.exe", "fdfind", "find", "find.exe", "tree", "tree.com", "tree.exe",
+}
+_RG_VALUE_FLAGS = {
+    "-g", "--glob", "--iglob", "-t", "--type", "-T", "--type-not", "-m", "--max-count",
+    "-A", "-B", "-C", "--context", "--max-depth", "-d", "--threads", "-j", "-e", "--regexp",
+    "-f", "--file", "--encoding", "-E", "--max-filesize", "--pre",
+}
+_GREP_VALUE_FLAGS = {
+    "-e", "--regexp", "-f", "--file", "-m", "--max-count", "-A", "-B", "-C",
+    "--include", "--exclude", "--exclude-dir", "--exclude-from", "-d", "--directories",
+}
+
+
+def _extract_recursive_shell_search_roots(head, tokens, folder):
+    """Return list of search root paths if `(head, tokens)` performs a recursive directory search, else []."""
+    cleaned = strip_redirections(tokens)
+    args = cleaned[1:]
+    if head in ("find", "find.exe"):
+        return _extract_find_paths(cleaned)
+    if head in ("tree", "tree.com", "tree.exe"):
+        pos = [a for a in args if not a.startswith(("-", "/"))]
+        return pos or [folder or "."]
+    if head in ("get-childitem", "gci", "dir", "ls"):
+        is_rec = any(
+            a.lower().startswith("-rec")
+            or a.lower() == "/s"
+            or (a.startswith("-") and not a.startswith("--") and ("r" in a[1:] or "R" in a[1:]))
+            or a.lower() == "--recursive"
+            for a in args
+        )
+        if not is_rec:
+            return []
+        return _extract_gci_targets(cleaned) or [folder or "."]
+    if head in ("grep", "grep.exe", "egrep", "fgrep"):
+        is_rec = False
+        for idx, a in enumerate(args):
+            if a in ("--recursive", "--dereference-recursive"):
+                is_rec = True
+            elif a.startswith("--directories=") and a.split("=", 1)[1] == "recurse":
+                is_rec = True
+            elif a == "-d" and idx + 1 < len(args) and args[idx + 1] == "recurse":
+                is_rec = True
+            elif a.startswith("-") and not a.startswith("--") and ("r" in a[1:] or "R" in a[1:]):
+                is_rec = True
+        if not is_rec:
+            return []
+        has_explicit_pat = any(a in ("-e", "-f") or a.startswith(("--regexp=", "--file=")) for a in args)
+        pos = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                pos.extend(args[i + 1 :])
+                break
+            if a in _GREP_VALUE_FLAGS and i + 1 < len(args):
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            pos.append(a)
+            i += 1
+        paths = pos if has_explicit_pat else pos[1:]
+        return paths or [folder or "."]
+    if head in _ALWAYS_RECURSIVE_SEARCH_HEADS:
+        if head in ("fd", "fd.exe", "fdfind"):
+            val_flags = {"-E", "--exclude", "-e", "--extension", "-t", "--type", "-d", "--max-depth", "--search-path"}
+            pos = []
+            search_paths = []
+            i = 0
+            while i < len(args):
+                a = args[i]
+                if a == "--":
+                    pos.extend(args[i + 1 :])
+                    break
+                if a == "--search-path" and i + 1 < len(args):
+                    search_paths.append(args[i + 1])
+                    i += 2
+                    continue
+                if a in val_flags and i + 1 < len(args):
+                    i += 2
+                    continue
+                if a.startswith("-"):
+                    i += 1
+                    continue
+                pos.append(a)
+                i += 1
+            paths = search_paths + (pos[1:] if len(pos) >= 2 else [])
+            return paths or [folder or "."]
+        # rg / ag / ack
+        has_explicit_pat = any(a in ("-e", "-f") or a.startswith(("--regexp=", "--file=")) for a in args)
+        is_files_mode = "--files" in args
+        pos = []
+        globs = []
+        i = 0
+        while i < len(args):
+            a = args[i]
+            if a == "--":
+                pos.extend(args[i + 1 :])
+                break
+            if a in ("-g", "--glob", "--iglob") and i + 1 < len(args):
+                globs.append(args[i + 1])
+                i += 2
+                continue
+            if a.startswith(("--glob=", "--iglob=")):
+                globs.append(a.split("=", 1)[1])
+                i += 1
+                continue
+            if a in _RG_VALUE_FLAGS and i + 1 < len(args):
+                i += 2
+                continue
+            if a.startswith("-"):
+                i += 1
+                continue
+            pos.append(a)
+            i += 1
+        paths = pos if (has_explicit_pat or is_files_mode) else pos[1:]
+        base_roots = paths or [folder or "."]
+        positive_globs = [g.strip().strip("'\"") for g in globs if g and not g.strip().startswith("!")]
+        if positive_globs and len(base_roots) == 1:
+            refined = []
+            for pg in positive_globs:
+                parts = []
+                for seg_p in pg.replace("\\", "/").split("/"):
+                    if any(ch in seg_p for ch in "*?["):
+                        break
+                    if seg_p:
+                        parts.append(seg_p)
+                if parts:
+                    refined.append(os.path.join(base_roots[0], "/".join(parts)))
+                else:
+                    refined.append(base_roots[0])
+            return refined
+        return base_roots
+    return []
 
 
 def _check_shell_candidate_path(raw_cand, base_dir, config):
@@ -2653,6 +2888,14 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
                     v_dir = _check_shell_candidate_path(folder, "", config)
                     if v_dir[0]:
                         return v_dir
+            rec_roots = _extract_recursive_shell_search_roots(head, tokens, folder)
+            if rec_roots:
+                v_rec = check_no_access_paths([], folder, config, search_roots=rec_roots)
+                if v_rec[0]:
+                    return v_rec
+                v_lane_rec = check_search_roots_lane_isolation(rec_roots, folder, config)
+                if v_lane_rec[0]:
+                    return v_lane_rec
             for tok in raw_tokens:
                 candidates = [tok]
                 if "," in tok and not tok.startswith(("{", "[")):
@@ -2686,7 +2929,11 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
             if os.name == "nt" or any(re.match(r"^[a-z]:/", p) for p in config.no_access_paths):
                 norm_txt = norm_txt.lower()
             for nap in config.no_access_paths:
-                if re.search(re.escape(nap) + r"(?=[/'\"\s);,\]}]|$)", norm_txt):
+                if "*" in nap:
+                    pat = re.escape(nap).replace(r"\*", r"[^/'\"\s);,\]}]+") + r"(?=[/'\"\s);,\]}]|$)"
+                else:
+                    pat = re.escape(nap) + r"(?=[/'\"\s);,\]}]|$)"
+                if re.search(pat, norm_txt):
                     return (
                         "deny",
                         f"Blocked (noAccessPaths): shell command references restricted path ({nap}).",

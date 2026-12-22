@@ -434,6 +434,49 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 )[0]
             )
 
+            # Parent-folder recursive searches above a restricted path must be denied (unless narrowed to an allowed subdir)
+            for tool, inp in [
+                ("Grep", {"path": str(td), "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "restricted-org/**", "pattern": "secret"}),
+                ("Glob", {"path": str(td), "pattern": "**/*.md"}),
+                ("Glob", {"path": str(td), "pattern": "restrict*/**"}),
+                ("Bash", {"command": f'grep -r secret "{td}"'}),
+                ("Bash", {"command": f'rg secret "{td}"'}),
+                ("Bash", {"command": f'find "{td}" -name "*.md"'}),
+            ]:
+                dec_anc, _ = guard.decide({"tool_name": tool, "tool_input": inp, "cwd": str(work)}, config=cfg)
+                self.assertEqual(dec_anc, "deny", f"ancestor search {tool} {inp}")
+
+            # Narrowed glob under parent folder targeting an allowed sibling directory passes
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Grep", "tool_input": {"path": str(td), "glob": "allowed-work/**/*.md", "pattern": "ok"}, "cwd": str(work)},
+                    config=cfg,
+                )[0]
+            )
+
+            # Wildcard `*` segment in noAccessPaths blocks `<worktree>/private` while allowing `<worktree>/src`
+            wt_priv = Path(td, "app-worktrees", "wt-1", "private")
+            wt_src = Path(td, "app-worktrees", "wt-1", "src")
+            wt_priv.mkdir(parents=True)
+            wt_src.mkdir(parents=True)
+            (cfg_dir / "guard.json").write_text(
+                json.dumps({"noAccessPaths": [str(Path(td, "app-worktrees", "*", "private"))]}),
+                encoding="utf-8",
+            )
+            cfg_wc = unwrap.load_guard_config(str(wt_src), config_dir=str(cfg_dir), volume_labels={})
+            self.assertEqual(
+                guard.decide({"tool_name": "Read", "tool_input": {"file_path": str(wt_priv / "payroll.csv")}, "cwd": str(wt_src)}, config=cfg_wc)[0],
+                "deny",
+            )
+            self.assertEqual(
+                guard.decide({"tool_name": "Grep", "tool_input": {"path": str(wt_priv.parent), "pattern": "x"}, "cwd": str(wt_src)}, config=cfg_wc)[0],
+                "deny",
+            )
+            self.assertIsNone(
+                guard.decide({"tool_name": "Grep", "tool_input": {"path": str(wt_src), "pattern": "x"}, "cwd": str(wt_src)}, config=cfg_wc)[0]
+            )
+
             if symlink_created:
                 dec_sym, _ = guard.decide(
                     {"tool_name": "Read", "tool_input": {"file_path": str(link_path / "secret.md")}, "cwd": str(work)},

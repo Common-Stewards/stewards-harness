@@ -13,7 +13,8 @@ team-harness plugin (see `hooks/hooks.json`). It reads the hook's JSON on stdin 
   and branch mutations inside an opted-in shared checkout (never inside a worktree).
 - nothing: the call goes ahead. Reads, drafts and ordinary edits are not slowed down.
 
-Fails open on any unexpected bug in the guard itself, so a broken guard never locks out chats.
+Fails closed (`deny`) when `guard.json` or `STEWARDS_FAIL_CLOSED=1` is present (and fails open on
+unconfigured single-org machines so broken stdin never halts unconfigured chats).
 Needs Python 3.9+ and no third-party packages.
 """
 import json
@@ -251,7 +252,21 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
                     aliases[aname.strip()] = aval.strip()
                 i += 1
                 continue
-            if opt in ("--git-dir", "--work-tree", "--namespace", "--super-prefix") and i + 1 < len(w):
+            if opt in ("--git-dir", "--work-tree") and i + 1 < len(w):
+                g_tgt = to_windows(w[i + 1])
+                if opt == "--git-dir" and unwrap.basename_lower(g_tgt) == ".git":
+                    g_tgt = os.path.dirname(g_tgt) or g_tgt
+                where = g_tgt if absolute(g_tgt) else os.path.join(folder, g_tgt)
+                i += 2
+                continue
+            if opt.startswith(("--git-dir=", "--work-tree=")):
+                g_tgt = to_windows(opt.split("=", 1)[1])
+                if opt.startswith("--git-dir=") and unwrap.basename_lower(g_tgt) == ".git":
+                    g_tgt = os.path.dirname(g_tgt) or g_tgt
+                where = g_tgt if absolute(g_tgt) else os.path.join(folder, g_tgt)
+                i += 1
+                continue
+            if opt in ("--namespace", "--super-prefix") and i + 1 < len(w):
                 i += 2
                 continue
             i += 1
@@ -639,6 +654,37 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
 STEERING_BASENAMES = {"claude.md", "agents.md", "gemini.md", ".mcp.json"}
 
 
+def _non_wildcard_prefix(glob_str):
+    """Extract leading non-wildcard directory segments from a glob string (e.g. 'src/**/*.ts' -> 'src')."""
+    if not isinstance(glob_str, str) or not glob_str.strip():
+        return ""
+    p_clean = glob_str.strip().replace("\\", "/")
+    parts = []
+    for part in p_clean.split("/"):
+        if any(ch in part for ch in "*?["):
+            break
+        if part:
+            parts.append(part)
+    return "/".join(parts)
+
+
+def extract_tool_search_roots(tool_name, tool_input, cwd):
+    """Return effective recursive search root directories for `Glob` and `Grep`."""
+    if tool_name not in ("Glob", "Grep") or not isinstance(tool_input, dict):
+        return []
+    base = (
+        tool_input.get("path").strip()
+        if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+        else (cwd or ".")
+    )
+    sub = ""
+    if tool_name == "Glob":
+        sub = _non_wildcard_prefix(tool_input.get("pattern"))
+    elif tool_name == "Grep":
+        sub = _non_wildcard_prefix(tool_input.get("glob"))
+    return [os.path.join(base, sub) if sub else base]
+
+
 def extract_tool_target_paths(tool_name, tool_input):
     """Extract target file/directory path arguments across Claude Code read, search, and edit tools."""
     if not isinstance(tool_input, dict):
@@ -656,23 +702,24 @@ def extract_tool_target_paths(tool_name, tool_input):
                     val = item.get(key)
                     if isinstance(val, str) and val.strip():
                         paths.append(val.strip())
-    pat = tool_input.get("pattern")
-    if tool_name == "Glob" and isinstance(pat, str) and pat.strip():
-        p_clean = pat.strip().replace("\\", "/")
-        prefix_parts = []
-        for part in p_clean.split("/"):
-            if any(ch in part for ch in "*?["):
-                break
-            if part:
-                prefix_parts.append(part)
-        if prefix_parts:
+    if tool_name == "Glob":
+        sub = _non_wildcard_prefix(tool_input.get("pattern"))
+        if sub:
             base_dir = (
                 tool_input.get("path").strip()
                 if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
                 else ""
             )
-            rel_pref = "/".join(prefix_parts)
-            paths.append(os.path.join(base_dir, rel_pref) if base_dir else rel_pref)
+            paths.append(os.path.join(base_dir, sub) if base_dir else sub)
+    elif tool_name == "Grep":
+        sub = _non_wildcard_prefix(tool_input.get("glob"))
+        if sub:
+            base_dir = (
+                tool_input.get("path").strip()
+                if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+                else ""
+            )
+            paths.append(os.path.join(base_dir, sub) if base_dir else sub)
     return paths
 
 
@@ -701,16 +748,20 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None):
     targets = extract_tool_target_paths(tool_name, tool_input)
     verdict = (None, "")
 
+    active_cdir = unwrap.norm_path(config_dir or unwrap.default_config_dir())
+
     for raw_target in targets:
         cands = unwrap.norm_real_paths(raw_target, cwd=cwd)
         active_scratch = _is_active_claude_scratch_target(cands, config_dir=config_dir)
         for cand in cands:
             if not active_scratch:
+                if active_cdir and unwrap.is_under(cand, active_cdir):
+                    return "deny", f"Blocked: `{tool_name}` targets active CLAUDE_CONFIG_DIR ({active_cdir})."
                 sys_hit = unwrap._matches_always_protected(raw_target, cand)
                 if sys_hit:
                     return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
             for nap in cfg.no_access_paths:
-                if unwrap.is_under(cand, nap):
+                if unwrap._matches_nap_entry(cand, nap):
                     return (
                         "deny",
                         f"Blocked (noAccessPaths): `{tool_name}` target '{raw_target}' resolves inside restricted path ({nap}).",
@@ -787,7 +838,8 @@ def decide(event, branch_of=current_branch, config=None):
         return "deny", f"Blocked (fail-closed): {cfg.config_error}"
 
     target_paths = extract_tool_target_paths(tool, tool_input)
-    nap_decision, nap_reason = unwrap.check_no_access_paths(target_paths, cwd, cfg)
+    search_roots = extract_tool_search_roots(tool, tool_input, cwd)
+    nap_decision, nap_reason = unwrap.check_no_access_paths(target_paths, cwd, cfg, search_roots=search_roots)
     if nap_decision:
         return nap_decision, nap_reason
 
@@ -807,6 +859,9 @@ def decide(event, branch_of=current_branch, config=None):
                 f"Blocked (lane isolation): effective lane '{eff_lane or 'unmapped'}' is not permitted "
                 f"under active CLAUDE_CONFIG_DIR (allowedLanes={cfg.allowed_lanes}). Launch via cc.",
             )
+        sr_dec, sr_reason = unwrap.check_search_roots_lane_isolation(search_roots, cwd, cfg)
+        if sr_dec:
+            return sr_dec, sr_reason
 
     decision, reason = None, ""
     if tool in ("Read", "Glob", "Grep", "LS"):
