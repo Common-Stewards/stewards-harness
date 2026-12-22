@@ -7,6 +7,7 @@ paths, org names, or drive letters — all machine/project protections load dyna
   2. `<repo>/.claude/harness.md` (`Shared checkout: never switch branch` opt-in, default branch)
   3. `<repo>/.claude/guard-paths.json` (repo-owned protected paths + optional overrideToken)
 """
+import ast
 import base64
 import ctypes
 from dataclasses import dataclass, field
@@ -2503,13 +2504,15 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 pipe_gci_targets = []
             continue
 
-        # .NET static File/Directory Delete or Move calls in PowerShell
-        for m in re.finditer(
-            r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move)\s*\(([^)]+)\)", seg, re.I
-        ):
+        # .NET static File/Directory Delete or Move calls in PowerShell (balanced parens for paths like Program Files (x86))
+        dotnet_io_re = re.compile(r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move)\s*\(", re.I)
+        for pos, arg_str in _iter_call_args(seg, dotnet_io_re):
+            m = dotnet_io_re.match(seg, pos)
+            if not m:
+                continue
             io_type = m.group(1)
             io_op = m.group(2).lower()
-            args = [a.strip().strip('"').strip("'") for a in m.group(3).split(",") if a.strip()]
+            args = [a.strip().strip('"').strip("'") for a in _split_top_level_args(arg_str) if a.strip()]
             if io_op == "move":
                 sources = args[:-1] if len(args) >= 2 else args
                 dest = args[-1] if len(args) >= 2 else ""
@@ -2951,6 +2954,184 @@ def _split_top_level_args(arg_str):
     return args
 
 
+def _ast_dotted_name(node):
+    """Return dotted attribute/name string for simple AST expressions, or ''."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _ast_dotted_name(node.value)
+        return f"{base}.{node.attr}" if base else ""
+    return ""
+
+
+def _ast_eval_path(node, env):
+    """Evaluate a Python AST path expression to `(str_or_None, is_path_bool)`."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value, False
+    if isinstance(node, ast.Name):
+        return env.get(node.id, (None, False))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        lv, lp = _ast_eval_path(node.left, env)
+        rv, rp = _ast_eval_path(node.right, env)
+        if lv is not None and rv is not None and (lp or rp):
+            return f"{lv.rstrip('/\\\\')}/{rv.lstrip('/\\\\')}", True
+        return None, bool(lp or rp)
+    if isinstance(node, ast.Call):
+        cname = _ast_dotted_name(node.func)
+        if cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath"):
+            parts = []
+            for a in node.args:
+                av, _ = _ast_eval_path(a, env)
+                if av is None:
+                    return None, True
+                parts.append(av.rstrip("/\\"))
+            return ("/".join(parts) if parts else "."), True
+        if cname in ("Path.home", "pathlib.Path.home"):
+            return "~", True
+        if cname in ("os.path.join", "posixpath.join", "ntpath.join", "join"):
+            parts = []
+            for a in node.args:
+                av, _ = _ast_eval_path(a, env)
+                if av is None:
+                    return None, False
+                parts.append(av.rstrip("/\\"))
+            return ("/".join(parts) if parts else None), False
+        if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
+            av, _ = _ast_eval_path(node.args[0], env)
+            return av, False
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve"):
+            return _ast_eval_path(node.func.value, env)
+    return None, False
+
+
+def _ast_open_is_writable(call_node, positional_index):
+    """True when an AST `open(...)` or `Path.open(...)` call has a writable mode."""
+    mode_node = None
+    for kw in call_node.keywords:
+        if kw.arg == "mode":
+            mode_node = kw.value
+            break
+    if mode_node is None and len(call_node.args) > positional_index:
+        mode_node = call_node.args[positional_index]
+    if mode_node is None:
+        return False
+    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+        return any(ch in mode_node.value for ch in "wax+")
+    return True
+
+
+def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of, check_write_targets):
+    """Evaluate a Python inline snippet via stdlib `ast`. Returns `(parsed_ok, (verdict, reason))`."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False, (None, "")
+
+    all_lits = [
+        n.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value
+    ]
+    env = {}
+    verdict = [None, ""]
+
+    def _record(v):
+        if v[0] == "deny":
+            verdict[0], verdict[1] = v[0], v[1]
+        elif v[0] == "ask" and not verdict[0]:
+            verdict[0], verdict[1] = v[0], v[1]
+
+    def _resolve_arg_list(arg_node):
+        val, _ = _ast_eval_path(arg_node, env)
+        return [val] if val else list(all_lits)
+
+    def _visit(node):
+        if verdict[0] == "deny":
+            return
+        if isinstance(node, ast.Assign):
+            _visit(node.value)
+            val, is_p = _ast_eval_path(node.value, env)
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name):
+                    if val is not None or is_p:
+                        env[tgt.id] = (val, is_p)
+                    else:
+                        env.pop(tgt.id, None)
+            return
+        if isinstance(node, ast.Call):
+            _visit(node.func)
+            for a in node.args:
+                _visit(a)
+            for kw in node.keywords:
+                _visit(kw.value)
+            if verdict[0] == "deny":
+                return
+            cname = _ast_dotted_name(node.func)
+            if cname in ("open", "io.open", "builtins.open"):
+                if _ast_open_is_writable(node, 1):
+                    tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
+                    _record(check_write_targets("python", tgts))
+            elif cname in ("shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "copy", "copy2", "copyfile", "copytree"):
+                if len(node.args) >= 2:
+                    srcs = _resolve_arg_list(node.args[0])
+                    dsts = _resolve_arg_list(node.args[1])
+                    eff = []
+                    for d in dsts:
+                        eff.extend(_effective_dest_paths(srcs, d, cwd))
+                    _record(check_write_targets("python", eff))
+                else:
+                    _record(check_write_targets("python", list(all_lits)))
+            elif cname in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "rmtree", "remove", "unlink", "rmdir"):
+                tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
+                _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
+            elif cname in ("shutil.move", "os.rename", "os.replace", "move"):
+                if len(node.args) >= 2:
+                    srcs = _resolve_arg_list(node.args[0])
+                    dsts = _resolve_arg_list(node.args[1])
+                    for d in dsts or [""]:
+                        _record(
+                            _check_move_pair(
+                                srcs, d, "inline `python`", cwd, config, raw_original_command, branch_of=branch_of
+                            )
+                        )
+                else:
+                    _record(
+                        _check_move_pair(
+                            list(all_lits), "", "inline `python`", cwd, config, raw_original_command, branch_of=branch_of
+                        )
+                    )
+            elif isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                rv, r_is_path = _ast_eval_path(node.func.value, env)
+                if attr in ("write_text", "write_bytes"):
+                    tgts = [rv] if rv else list(all_lits)
+                    _record(check_write_targets("python", tgts))
+                elif attr == "open" and r_is_path:
+                    if _ast_open_is_writable(node, 0):
+                        tgts = [rv] if rv else list(all_lits)
+                        _record(check_write_targets("python", tgts))
+                elif attr in ("unlink", "rmdir") and cname not in ("os.unlink", "os.rmdir"):
+                    tgts = [rv] if rv else list(all_lits)
+                    _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
+                elif (attr == "rename" and cname != "os.rename") or (attr == "replace" and r_is_path):
+                    srcs = [rv] if rv else list(all_lits)
+                    dsts = _resolve_arg_list(node.args[0]) if node.args else [""]
+                    for d in dsts or [""]:
+                        _record(
+                            _check_move_pair(
+                                srcs, d, "inline `python`", cwd, config, raw_original_command, branch_of=branch_of
+                            )
+                        )
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+            if verdict[0] == "deny":
+                return
+
+    _visit(tree)
+    return True, (verdict[0], verdict[1])
+
+
 def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", branch_of=None):
     """Inspect python/node/perl/ruby code for direct destructive FS, move, or strict-credential write calls."""
     fs_del_re = re.compile(
@@ -2997,6 +3178,16 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
         return None, ""
 
     for lang, code in snippets:
+        if lang == "python":
+            parsed_ok, py_verdict = _check_python_ast_snippet(
+                code, cwd, config, raw_original_command, branch_of, _check_write_targets
+            )
+            if parsed_ok:
+                if py_verdict[0] == "deny":
+                    return py_verdict
+                if py_verdict[0] == "ask" and not pending_ask[0]:
+                    pending_ask = py_verdict
+                continue
         all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         assigns = _extract_snippet_assignments(code)
 
