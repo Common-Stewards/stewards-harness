@@ -2340,49 +2340,55 @@ def _match_repo_protected_path(raw_target, cwd, config):
 def _check_move_pair(
     sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None, dest_assume_dir=False
 ):
-    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs, repo-protected paths (unless overridden), or guarded steering files; allow on protected volumes/machine paths."""
+    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs, ~/.ssh/known_hosts, repo-protected paths (unless overridden), or guarded steering files; allow active Claude scratch and protected volumes/machine paths."""
     pending_ask = (None, "")
-    for src in sources:
-        kind, label, _ = _match_protected_target(src, folder, config)
+    ssh_known = norm_path(os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts"))
+
+    def _check_one_move_target(tgt, direction_word):
+        nonlocal pending_ask
+        cands = norm_real_paths(tgt, cwd=folder)
+        if cands and _is_active_claude_scratch_target(cands):
+            return None
+        if cands and all(c == ssh_known for c in cands):
+            if not pending_ask[0]:
+                pending_ask = (
+                    "ask",
+                    f"`{head}` moves/modifies ~/.ssh/known_hosts; confirm before modifying SSH known hosts.",
+                )
+            return None
+        kind, label, _ = _match_protected_target(tgt, folder, config)
         if kind == "system":
             if _is_move_ask_system_target(label):
                 if not pending_ask[0]:
                     pending_ask = (
                         "ask",
-                        f"`{head}` moves/renames from {label}. Approve only if you asked for this move.",
+                        f"`{head}` moves/renames {direction_word} {label}. Approve only if you asked for this move.",
                     )
             else:
-                return "deny", f"Blocked: `{head}` moves/renames from {label}."
-        rp_label = _match_repo_protected_path(src, folder, config)
+                if direction_word == "into":
+                    return "deny", f"Blocked: `{head}` destination targets {label}."
+                return "deny", f"Blocked: `{head}` moves/renames {direction_word} {label}."
+        rp_label = _match_repo_protected_path(tgt, folder, config)
         if rp_label and not _has_override_token(raw_for_override, config) and not pending_ask[0]:
             pending_ask = (
                 "ask",
-                f"`{head}` moves/renames from {rp_label}. Approve only if you asked for this move (or include the repo override token).",
+                f"`{head}` moves/renames {direction_word} {rp_label}. Approve only if you asked for this move (or include the repo override token).",
             )
-        tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
+        tier, area = should_ask_steering_path(tgt, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
-            pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
+            verb = f"`{head}` replacing" if direction_word == "into" else f"`{head}` moving"
+            pending_ask = ("ask", _steering_ask_message(tier, area, verb))
+        return None
+
+    for src in sources:
+        denied = _check_one_move_target(src, "from")
+        if denied:
+            return denied
     eff_name_srcs = dest_name_sources if dest_name_sources is not None else sources
     for eff_dest in _effective_dest_paths(eff_name_srcs, dest, folder, assume_dir=dest_assume_dir):
-        kind, label, _ = _match_protected_target(eff_dest, folder, config)
-        if kind == "system":
-            if _is_move_ask_system_target(label):
-                if not pending_ask[0]:
-                    pending_ask = (
-                        "ask",
-                        f"`{head}` moves/renames into {label}. Approve only if you asked for this move.",
-                    )
-            else:
-                return "deny", f"Blocked: `{head}` destination targets {label}."
-        rp_label = _match_repo_protected_path(eff_dest, folder, config)
-        if rp_label and not _has_override_token(raw_for_override, config) and not pending_ask[0]:
-            pending_ask = (
-                "ask",
-                f"`{head}` moves/renames into {rp_label}. Approve only if you asked for this move (or include the repo override token).",
-            )
-        tier, area = should_ask_steering_path(eff_dest, folder, config, branch_of=branch_of)
-        if tier and not pending_ask[0]:
-            pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` replacing"))
+        denied = _check_one_move_target(eff_dest, "into")
+        if denied:
+            return denied
     return pending_ask
 
 
@@ -3200,6 +3206,15 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             if isinstance(sub, ast.Name):
                 env.pop(sub.id, None)
 
+    def _invalidate_assigned_in(stmts):
+        for stmt in stmts:
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Assign):
+                    for t in sub.targets:
+                        _invalidate_targets(t)
+                elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr, ast.For, ast.AsyncFor)):
+                    _invalidate_targets(sub.target)
+
     def _merge_env_set(envs):
         if not envs:
             return {}
@@ -3276,6 +3291,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             _visit(node.iter)
             pre_env = dict(env)
             _invalidate_targets(node.target)
+            _invalidate_assigned_in(node.body)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)
@@ -3288,8 +3304,9 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             env.update(_merge_env_set([pre_env, body_env, else_env]))
             return
         if isinstance(node, ast.While):
-            _visit(node.test)
             pre_env = dict(env)
+            _invalidate_assigned_in(node.body)
+            _visit(node.test)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)

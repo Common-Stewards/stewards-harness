@@ -660,8 +660,13 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
 
-        # Appending to ~/.ssh/known_hosts prompts (`ask`) rather than hard-denying
+        # Appending or moving a replacement into ~/.ssh/known_hosts prompts (`ask`) rather than hard-denying
         self.assertEqual(run_shell("ssh-keyscan github.com >> ~/.ssh/known_hosts")[0], "ask")
+        self.assertEqual(run_shell("mv /tmp/known_hosts ~/.ssh/known_hosts")[0], "ask")
+
+        # Moving a draft into active CLAUDE_CONFIG_DIR plans/ stays allowed
+        active_plans = Path(unwrap.default_config_dir()) / "plans" / "draft.md"
+        self.assertIsNone(run_shell(f'mv /tmp/draft.md "{active_plans}"')[0])
 
         # Mixed literal + variable interpreter deletes/moves and variable writes
         for cmd in (
@@ -678,6 +683,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import os; os.remove(os.path.join('staging', 'C:/Windows/win.ini'))\"",
             "python -c \"import os; p = 'tmp.txt'\nfor p in ['C:/Windows/win.ini']: os.remove(p)\"",
             "python -c \"import os; p = 'C:/Windows/win.ini'\nfor item in []: p = 'tmp.txt'\nos.remove(p)\"",
+            "python -c \"import os; p = 'tmp.txt'\nfor i in range(2):\n    os.remove(p)\n    p = 'C:/Windows/win.ini'\"",
             "python -c \"import os; p = 'C:/Windows/win.ini'\ndef helper():\n    p = 'tmp.txt'\nos.remove(p)\"",
             "python -c \"import shutil; shutil.copymode('local.txt', '~/.ssh/config')\"",
             "python -c \"import os; delete = os.remove; delete('C:/Windows/win.ini')\"",
