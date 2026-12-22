@@ -2830,7 +2830,8 @@ _ANY_ASSIGN_RE = re.compile(r"(?<![=!<>])(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:
 def _extract_snippet_assignments(code):
     """Return ordered list of `(pos, var_name, literal_val_or_None, is_path)` for string, `Path(...)`, `path.join(...)`, and `/` assignments.
 
-    Unresolved assignments emit `literal_val=None` so `_var_state_before` falls back conservatively to all snippet literals.
+    Unresolved assignments emit `literal_val=None` BEFORE dependent `path.join()`/`/` joins resolve
+    so stale bindings never leak through unresolved reassignments.
     """
     assigns = []
     known_positions = set()
@@ -2839,12 +2840,29 @@ def _extract_snippet_assignments(code):
         if val:
             assigns.append((m.start(), m.group(1), val, False))
             known_positions.add((m.group(1), m.start()))
+    path_ctor_starts = set()
+    path_ctor_calls = []
     for pos, arg_str in _iter_call_args(code, _PATH_VAR_ASSIGN_OPEN_RE):
         m_pa = _PATH_VAR_ASSIGN_OPEN_RE.match(code, pos)
-        if not m_pa:
+        if m_pa:
+            path_ctor_starts.add((m_pa.group(1), pos))
+            path_ctor_calls.append((pos, m_pa.group(1), "Path" in m_pa.group(2), arg_str))
+    slash_starts = {(m.group(1), m.start()) for m in _VAR_SLASH_ASSIGN_RE.finditer(code)}
+
+    # Emit unknown-value sentinels for all non-literal, non-ctor, non-slash assignments first
+    lit_strip_re = re.compile(r"""(?:'(?:\\.|[^'])*'|"(?:\\.|[^"])*")""")
+    masked = lit_strip_re.sub(lambda mm: " " * len(mm.group(0)), code)
+    for m in _ANY_ASSIGN_RE.finditer(masked):
+        vname = m.group(1)
+        if vname in ("let", "const", "var", "my", "our", "local"):
             continue
-        var_name = m_pa.group(1)
-        is_path_ctor = "Path" in m_pa.group(2)
+        key = (vname, m.start(1))
+        if key not in known_positions and key not in path_ctor_starts and key not in slash_starts:
+            assigns.append((m.start(1), vname, None, False))
+    assigns.sort(key=lambda item: item[0])
+
+    # Resolve path.join/path.resolve/Path(...) in source order (emitting None if any arg is unresolved)
+    for pos, var_name, is_path_ctor, arg_str in sorted(path_ctor_calls, key=lambda x: x[0]):
         base_map = _var_map_before(assigns, pos)
         parts = []
         for raw_arg in _split_top_level_args(arg_str):
@@ -2862,30 +2880,21 @@ def _extract_snippet_assignments(code):
                 extra, _ = _consume_path_slash_parts(code, close_idx)
                 parts.extend(extra)
             assigns.append((pos, var_name, _join_path_parts(parts), is_path_ctor))
-            known_positions.add((var_name, pos))
-    assigns.sort(key=lambda item: item[0])
-    # Resolve simple `q = p / 'child'` assignments in order
-    extra_assigns = []
+        else:
+            assigns.append((pos, var_name, None, False))
+        assigns.sort(key=lambda item: item[0])
+
+    # Resolve simple `q = p / 'child'` assignments in source order
     for m in _VAR_SLASH_ASSIGN_RE.finditer(code):
         lhs, rhs_var, lit = m.group(1), m.group(2), (m.group(3) or m.group(4)).strip("/\\")
-        base_map, base_paths = _var_state_before(assigns + extra_assigns, m.start())
+        base_map, base_paths = _var_state_before(assigns, m.start())
         if rhs_var in base_paths and rhs_var in base_map and len(base_map[rhs_var]) == 1 and lit:
             tail, _ = _consume_path_slash_parts(code, m.end())
             joined = _join_path_parts([base_map[rhs_var][0], lit] + tail)
-            extra_assigns.append((m.start(), lhs, joined, True))
-            known_positions.add((lhs, m.start()))
-    if extra_assigns:
-        assigns.extend(extra_assigns)
-    # Emit conservative unknown-value sentinel for any unresolved assignment outside quotes
-    lit_strip_re = re.compile(r"""(?:'(?:\\.|[^'])*'|"(?:\\.|[^"])*")""")
-    masked = lit_strip_re.sub(lambda mm: " " * len(mm.group(0)), code)
-    for m in _ANY_ASSIGN_RE.finditer(masked):
-        vname = m.group(1)
-        if vname in ("let", "const", "var", "my", "our", "local"):
-            continue
-        if (vname, m.start(1)) not in known_positions:
-            assigns.append((m.start(1), vname, None, False))
-    assigns.sort(key=lambda item: item[0])
+            assigns.append((m.start(), lhs, joined, True))
+        else:
+            assigns.append((m.start(), lhs, None, False))
+        assigns.sort(key=lambda item: item[0])
     return assigns
 
 
@@ -3126,8 +3135,11 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
     if isinstance(node, ast.Attribute) and node.attr == "parent":
         rv, rp = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
         if rv and rp:
-            parent_dir = os.path.dirname(rv.rstrip("/\\"))
-            return (parent_dir or rv), True
+            clean = rv.replace("\\", "/")
+            if clean == "/" or re.fullmatch(r"[A-Za-z]:/?", clean):
+                return clean, True
+            parent_dir = os.path.dirname(clean.rstrip("/"))
+            return (parent_dir or "."), True
         return None, rp
     if isinstance(node, ast.Call):
         cname = _ast_dotted_name(node.func, aliases=aliases)
