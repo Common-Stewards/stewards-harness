@@ -29,7 +29,9 @@ When recurring mistakes come from duplicated code paths or drifted subsystem bou
 Propose deleting or rewriting:
 
 - cautions whose reason no longer holds, including ones Claude wrote for itself
-- standing instructions to delegate work to subagents
+- standing instructions to delegate work to subagents, and fixed subagent roles
+- review or check steps partway through the work; keep one check on the finished work against clear criteria, plus checks before steps that can't be undone
+- limits, budgets or clocks that Claude can't see or that are smaller than the task; keep hard limits as backstops
 - emphasis in capitals, repeated rules, and step-by-step guidance for things current models already do well
 - instructions to think more, think less, or write reasoning into the reply
 - rules that a check already enforces

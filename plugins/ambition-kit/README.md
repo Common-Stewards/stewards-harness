@@ -1,6 +1,6 @@
 # Ambition Kit (`ambition-kit@stewards-market`)
 
-Project kickoff and adversarial-review skill and template combining Rieseberg's Altitude, Depth, Outside Judge, and Range dimensions with the Four-Bucket Decision Cascade.
+Project kickoff brief and adversarial-review skill: the job behind the request, a measurable target, what must be computed rather than judged, what needs a person's yes, and one independent review of the finished work.
 
 ## Install
 
@@ -10,5 +10,6 @@ Project kickoff and adversarial-review skill and template combining Rieseberg's 
 
 ## Contents
 
-- `skills/kickoff-and-red-team/SKILL.md` (`ambition-kit:kickoff-and-red-team`) — partitions workflows across Buckets 1–4 before implementation, enforces Out-of-Distribution (OOD) constraint freezing and pre-code objective checks, gates deliverables with `J1`–`J5` before human sign-off, and documents decision-tape / shadow-mode scaling.
-- `templates/kickoff-rubric.md` — copyable kickoff brief, Section `1b` OOD guardrail, interdisciplinary specialist crew matrix, `J1`–`J5` adversarial review gate, and decision-tape log schema.
+- `skills/kickoff-and-red-team/SKILL.md` (`ambition-kit:kickoff-and-red-team`) — the kickoff brief, unfamiliar-domain constraints, and the review before handoff.
+- `templates/kickoff-rubric.md` — a one-page brief and handoff template.
+- `templates/decision-tape.md` — decision tape and shadow mode, for automating a recurring judgment.

@@ -1,52 +1,25 @@
-# Architecture Convergence `/goal` Template
+# Architecture convergence `/goal` template
 
-Use this template for `/goal` or multi-shift (`SPEC.md` / `features.json` / `PROGRESS.md`) runs that consolidate duplicated implementations, divergent patterns, or drifted subsystem boundaries without big-bang rewrites.
+Use for a `/goal` or multi-shift run that consolidates duplicated implementations or drifted subsystem boundaries, without a big-bang rewrite. Fill in the brackets; the rest is the brief.
 
----
-
-## 0. Scope, Non-Goals, and Distribution Check
+## Goal
 
 - **Repository:** `<owner/repo>`
-- **Target subsystem / objective:** `<e.g., Unify 3 overlapping API clients into 1 canonical module and delete the legacy 2>`
-- **Verifiable completion state:** `<1 canonical module, 0 production imports of legacy paths, CI check passing>`
-- **Distribution Check (`In-Distribution` vs. `OOD`):** `<Standard refactor OR novel domain math/schema — if OOD, freeze non-default invariants and name the golden test/reference dataset before Phase 1>`
-- **Non-goals:**
-  - No big-bang rewrites or speculative frameworks.
-  - No cosmetic folder moves or unrelated formatting churn.
-  - No compatibility shims unless explicitly approved in Phase 0 with a removal ticket.
-- **Hard guardrails (Bucket 1 & Bucket 4):**
-  - Never switch branches inside a shared primary checkout; create an isolated sibling `git worktree` from `origin/main` for each batch.
-  - Merges, production deploys, and breaking schema/API migrations remain Bucket 4 (human approval required).
+- **Objective:** `<e.g. one canonical API client instead of three>`
+- **Done when:** `<1 canonical module; 0 references to the legacy paths (rg); an anti-regression check in CI fails if they return; tests, lint, build and the privacy/guard checks exit 0>`
+- **Unfamiliar domain?** `<If the semantics are bespoke (hydrology, a field-survey schema, regulatory math), list the constraints that must not revert to generic defaults (units, projections, invariants) and the reference test or dataset that proves them, before any production change.>`
+- **Out of scope:** big-bang rewrites, speculative frameworks, cosmetic moves and formatting churn, and compatibility shims unless approved in the map review with a removal date.
 
----
+## Stop after the maps
 
-## Phase 0: Maps Only (Read-Only -> Human Review Gate)
+Read only, then stop for the owner's review before editing production code. A wrong map multiplies into every batch, and this is the cheapest point to correct it. Produce what the batch plan needs, computed from code (`rg`, bundler or AST output), not recalled:
 
-Produce the 6 items below and **stop before editing production code**:
+- the architecture around the target: entrypoints, runtime boundaries, build and deploy invariants, external interfaces
+- every caller of the target paths, and the state each one owns (stores, config, env vars, caches)
+- the duplicate implementations and how their behavior differs
+- dead paths and one-off workarounds found on the way
+- a plan of 1–3 batches, lowest blast radius first, each naming the canonical path kept, the callers it migrates, the legacy code it deletes, the anti-regression check it adds, and the commands that must pass
 
-1. **Architecture map:** Entrypoints, runtime boundaries, build/deploy invariants, and external interfaces.
-2. **Dependency graph:** Every caller/importer of the target paths (computed deterministically via `rg` or bundler/AST output).
-3. **State ownership map:** Single source of truth for each mutable store, config file, env var, or cache.
-4. **Duplicate-implementation inventory:** Files/functions solving the same job twice, noting behavioral differences.
-5. **Deviation & dead-path inventory:** One-off workarounds, orphaned helpers, and stale flags.
-6. **Batch plan (1–3 isolated worktree batches max, ordered lowest blast radius first):**
-   - **Canonical path kept:** `<file/symbol>`
-   - **Callers to migrate:** `<exact file list>`
-   - **Deletion Test (mandatory):** `<exact legacy files/symbols/routes deleted in this batch>`
-   - **Bucket-1 CI anti-regression check:** `<lint rule, grep test, or schema gate preventing re-introduction>`
-   - **Verification commands:** `<exact commands that must exit 0>`
+## Each approved batch
 
----
-
-## Phases 1–3: Execute Approved Worktree Batches (`N <= 3`)
-
-For each human-approved batch:
-
-1. Create an isolated sibling worktree from `origin/main` (`git worktree add ../<repo>-conv-b<N> -b refactor/<slug>-b<N> origin/main`).
-2. Run baseline test/typecheck/build commands and record pass counts.
-3. Migrate all callers in the batch to the canonical path without wrapper shims.
-4. **Pass the Deletion Test:** delete the legacy files/exports/flags in the same PR and confirm `0` remaining references via `rg`.
-5. **Add the Bucket-1 CI anti-regression check** so the deleted pattern fails CI if reintroduced.
-6. Run full tests, lint, build, and privacy/guard checks (`exit 0`).
-7. Run an **independent Outside Judge review** on the diff (caller parity, zero zombie shims, anti-regression check effectiveness).
-8. Open the PR and wait for human merge before starting dependent batches.
+Work in its own worktree from `origin/main`: never switch branches in a shared checkout. Migrate the callers, delete the legacy code in the same pull request, add the anti-regression check, and record the test counts before and after. The pull request gets the usual `team-harness:review-change` review, and a person merges it before any dependent batch starts. Merges, production deploys and breaking schema or API migrations always wait for the owner.

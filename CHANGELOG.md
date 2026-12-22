@@ -2,6 +2,15 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.6.0
+
+Streamlined against Anthropic's "Unhobbling agent harnesses" (claude.dev, 2026-12-08): remove structure current models no longer need, keep approvals, hard limits and boundary tools.
+
+- **Evals now measure something (`team-harness`).** `context.add_dirs` only grants read access, and each run starts in an empty workspace, so no case's agent ever saw its `repo` fixture (a local run scored 4/18, all on cases where not finding files was the expected answer). With the fix, the suite scores 0.87 on 0.5.0 skills and 0.85 on these (2 runs per case, Opus; the differences are within run-to-run noise). Every case now has a `scaffold.sh` that copies the fixture in, and CI runs with `--scaffold`. The `evals` job now fails when no `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` secret is set; before, it warned and showed green, so no eval had run in CI.
+- **`team-harness` 0.6.0.** `local-llm` rewritten at about half the length: the same safety rules (fail closed for private data, localhost only, no installs or pulls without a yes, stop started servers, unload weights, a lock for parallel sessions, local output is untrusted), without the undefined "Bucket" vocabulary. `arch-convergence-goal.md` restated as goal and completion criteria; the per-batch "Outside Judge" is now the normal `review-change` review, and the human gate after the maps stays. `reviewer` agent drops a line `review-change` already says. `improve-harness` prunes three more patterns (checks partway through work, invisible or undersized limits, fixed subagent roles), and `principles.md` cites the article with what was and wasn't taken.
+- **`ambition-kit` 0.6.0.** `kickoff-and-red-team` and its template cut from about 1,450 to about 550 words: the brief, unfamiliar-domain constraints and one adversarial review before handoff stay; the J1–J5 checklist, the fixed four-role crew and the "every non-trivial project" trigger go. Decision tape and shadow mode moved to `templates/decision-tape.md`.
+- **`seo-geo` 0.5.1, `doc-deliverables` 0.5.1.** "Bucket 1/4" labels, defined only in ambition-kit, replaced with plain words. `writing-two-pass` no longer has Claude score D1–D8 before writing; the validator and edit-distance caps stay as the final check.
+
 ## 0.5.1
 
 - **Upgraded `ambition-kit` (`0.5.1`, Apache-2.0) — optional EGM Stage 1–2 hook-in.** Added an optional Step 1 bullet in `kickoff-and-red-team` offering `/egm:egm-review <spec>`, `/egm:egm-drift-report <dir>`, or `/egm:egm-review-loop` (human-approved before running) on hosts with `egm` installed before implementing major specs or running architecture-convergence sweeps, while preserving `team-harness:review-change` + `J1`–`J5` as the universal Stage 3 merge gate across all models and teammates. Other plugins are unchanged.

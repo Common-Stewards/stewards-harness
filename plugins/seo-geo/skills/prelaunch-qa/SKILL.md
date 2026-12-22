@@ -27,7 +27,7 @@ Keep checks modular rather than duplicating rules:
    - **`db-app`** (Cloudflare D1, SQLite, Postgres, or durable state): run all 25 scenarios, including the export-and-restore drill (`QA-14`).
 3. Create a scratch evidence directory (outside git or under `.tmp/qa-<date>/`) for screenshots, console logs, network failure logs, and backup-restore artifacts.
 
-## Phase 2: Deterministic Bucket 1 Preflight
+## Phase 2: Deterministic Preflight
 
 Run automated build and header checks first so obvious breakages surface immediately:
 
@@ -51,7 +51,7 @@ Before launch, prove backups actually restore:
 2. Restore the export into an **ephemeral local SQLite/D1 instance** (never overwrite staging or production).
 3. Run a deterministic parity check comparing table names, schema migrations, and row counts on core tables between source and restored copy, then clean up temporary files containing non-public test records.
 
-## Phase 5: Severity-Ranked Report and Bucket 4 Gate
+## Phase 5: Severity-Ranked Report and Approval Gate
 
 Deliver one concise report and **stop without editing application code**:
 
@@ -60,4 +60,4 @@ Deliver one concise report and **stop without editing application code**:
    - `ID` (`QA-xx`) · `Severity` · `Scenario` · `Observed vs. Expected` · `Evidence` (screenshot/command output path) · `Proposed Fix Scope`.
 3. **`MANUAL_CHECK` Checklist:** Numbered human-only checks (payments, bot challenges, external SSO, real email/SMS delivery) with expected outcomes.
 4. **`N/A` Summary:** Compact list of scenarios skipped for `static-site` or `dynamic-app` architecture.
-5. **Approval Gate (Bucket 4):** Ask the owner which findings to fix first; only begin code changes in an isolated worktree after explicit approval.
+5. **Approval gate:** Ask the owner which findings to fix first; only begin code changes in an isolated worktree after explicit approval.

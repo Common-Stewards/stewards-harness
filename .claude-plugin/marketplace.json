@@ -5,7 +5,7 @@
     "name": "Common Stewards"
   },
   "metadata": {
-    "version": "0.5.1"
+    "version": "0.6.0"
   },
   "plugins": [
     {
@@ -21,7 +21,7 @@
     {
       "name": "ambition-kit",
       "source": "./plugins/ambition-kit",
-      "description": "Reusable project kickoff, Four-Bucket Decision Cascade, Out-of-Distribution (OOD) constraint freeze, and Outside-Judge adversarial review templates."
+      "description": "Project kickoff brief and one adversarial review before handoff, with a decision-tape reference for automating recurring judgments."
     },
     {
       "name": "doc-deliverables",

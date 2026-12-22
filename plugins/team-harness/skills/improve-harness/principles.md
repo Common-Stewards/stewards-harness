@@ -15,17 +15,20 @@ What this harness follows, with its sources. Each source was read on the date sh
 
 - **`CLAUDE.md`** is read by every chat. It holds facts and short standing rules only.
 - **Skills** hold procedures. Their body loads only when used; their description is always loaded, so it stays tight.
-- **Checks, hooks and permissions** hold hard limits. A script that fails a pull request is stronger than a sentence, and a hook that holds a send is stronger than a rule against sending. Anything that reaches people outside the team, deletes, deploys or spends money is held by the plugin's action guard, not only by a rule.
+- **Checks, hooks and permissions** hold hard limits. Prefer general tools (shell, SQL, the file tools) over narrow single-purpose ones, and keep a narrow tool only when it enforces a boundary or testing shows it helps. A script that fails a pull request is stronger than a sentence, and a hook that holds a send is stronger than a rule against sending. Anything that reaches people outside the team, deletes, deploys or spends money is held by the plugin's action guard, not only by a rule.
 - **Reference files** hold material needed only sometimes, one link away from a skill.
 - **Memory** holds facts about one person and one machine. Anything a teammate would need lives in the repository.
 
 ## Subagents
 
-Work in the main conversation by default. Use a subagent only for independent work that can run in parallel, for bulky output the main chat does not need, or for a review by someone who did not write the work. Never create one per topic or channel. A subagent's procedure lives in a skill; its agent file adds only what isolation needs.
+Work in the main conversation by default. Use a subagent only for independent work that can run in parallel, for bulky output the main chat does not need, or for a review by someone who did not write the work. Never create one per topic or channel. Don't give subagents fixed roles; let the work's context needs decide how it splits. A subagent's procedure lives in a skill; its agent file adds only what isolation needs.
 
 ## Writing instructions for current models
 
 - State what to do in plain sentences and give the reason. The model generalizes from the reason.
+- Give the goal, the reason and what done looks like. Prescribe steps only where their order or completeness matters; otherwise the steps cap what the model would have done.
+- Check finished work once, against clear criteria, and send specific failures back. Review or check steps partway through add cost without catching more, except before a step that can't be undone.
+- Show the real limits (time, tokens, workers) and say whether to finish fast or use what's available. A limit smaller than the task makes the model stop early; keep hard limits as backstops.
 - Name the exact actions an approval rule covers, and name the steps that need no approval. A general instruction to act more freely has no effect.
 - Write an exception into the rule it modifies.
 - Leave out capitals for emphasis, repeated rules, and instructions about how much to think. Effort settings control thinking.
@@ -52,6 +55,10 @@ Work in the main conversation by default. Use a subagent only for independent wo
 - Frontmatter beyond `name`, `description`, `license`, `compatibility`, `metadata` and `allowed-tools` works in Claude Code only. Skills uploaded elsewhere must drop the other keys.
 
 ## Sources
+
+Read 2026-12-08.
+
+- Lance Martin, "Unhobbling agent harnesses": https://claude.dev/blog/unhobbling-agent-harnesses/ (taken: one final check against clear criteria instead of checks partway through; goal, reasons and done-criteria instead of fixed steps; effort settings instead of emphasis; general tools, keeping narrow ones that enforce a boundary; no fixed subagent roles; visible, realistic limits with hard backstops; keep required approvals; measure every cut with evals before and after. Not taken: a shared SQL database for agent coordination, since nothing here coordinates at that scale.)
 
 Read 2026-11-10.
 
