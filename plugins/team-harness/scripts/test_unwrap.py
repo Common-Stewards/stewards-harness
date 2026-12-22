@@ -691,6 +691,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "ruby -e \"File.unlink('tmp.txt', 'C:/Windows/win.ini')\"",
             "node -e \"let p='C:/Windows/win.ini'; if (false) p='tmp.txt'; require('fs').unlinkSync(p)\"",
             "node -e \"const path = require('path'); const p = path.resolve('staging', 'C:/Windows/win.ini'); require('fs').unlinkSync(p)\"",
+            "node -e \"let p='tmp.txt'; p=require('path').normalize('C:/Windows/win.ini'); require('fs').unlinkSync(p)\"",
             "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.write_text('{}')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",

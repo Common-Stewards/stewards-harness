@@ -2824,13 +2824,21 @@ def _consume_path_slash_parts(code, idx):
     return parts, cur
 
 
+_ANY_ASSIGN_RE = re.compile(r"(?<![=!<>])(?<!\.)\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\+|-)?=(?![=>])")
+
+
 def _extract_snippet_assignments(code):
-    """Return ordered list of `(pos, var_name, literal_val, is_path)` for string and `Path(...)` / `/` assignments."""
+    """Return ordered list of `(pos, var_name, literal_val_or_None, is_path)` for string, `Path(...)`, `path.join(...)`, and `/` assignments.
+
+    Unresolved assignments emit `literal_val=None` so `_var_state_before` falls back conservatively to all snippet literals.
+    """
     assigns = []
+    known_positions = set()
     for m in _VAR_ASSIGN_RE.finditer(code):
         val = m.group(2) or m.group(3)
         if val:
             assigns.append((m.start(), m.group(1), val, False))
+            known_positions.add((m.group(1), m.start()))
     for pos, arg_str in _iter_call_args(code, _PATH_VAR_ASSIGN_OPEN_RE):
         m_pa = _PATH_VAR_ASSIGN_OPEN_RE.match(code, pos)
         if not m_pa:
@@ -2854,6 +2862,7 @@ def _extract_snippet_assignments(code):
                 extra, _ = _consume_path_slash_parts(code, close_idx)
                 parts.extend(extra)
             assigns.append((pos, var_name, _join_path_parts(parts), is_path_ctor))
+            known_positions.add((var_name, pos))
     assigns.sort(key=lambda item: item[0])
     # Resolve simple `q = p / 'child'` assignments in order
     extra_assigns = []
@@ -2864,18 +2873,39 @@ def _extract_snippet_assignments(code):
             tail, _ = _consume_path_slash_parts(code, m.end())
             joined = _join_path_parts([base_map[rhs_var][-1], lit] + tail)
             extra_assigns.append((m.start(), lhs, joined, True))
+            known_positions.add((lhs, m.start()))
     if extra_assigns:
         assigns.extend(extra_assigns)
-        assigns.sort(key=lambda item: item[0])
+    # Emit conservative unknown-value sentinel for any unresolved assignment outside quotes
+    lit_strip_re = re.compile(r"""(?:'(?:\\.|[^'])*'|"(?:\\.|[^"])*")""")
+    masked = lit_strip_re.sub(lambda mm: " " * len(mm.group(0)), code)
+    for m in _ANY_ASSIGN_RE.finditer(masked):
+        vname = m.group(1)
+        if vname in ("let", "const", "var", "my", "our", "local"):
+            continue
+        if (vname, m.start(1)) not in known_positions:
+            assigns.append((m.start(1), vname, None, False))
+    assigns.sort(key=lambda item: item[0])
     return assigns
 
 
 def _var_state_before(assigns, call_pos):
-    """Return `(var_map, path_vars)` accumulating all values assigned to each variable before `call_pos`."""
+    """Return `(var_map, path_vars)` accumulating all values assigned to each variable before `call_pos`.
+
+    Variables with any unresolved assignment (`val is None`) before `call_pos` are omitted from `var_map`
+    so callers conservatively fall back to all snippet literals.
+    """
     vals = {}
+    unknown = set()
     path_vars = set()
     for pos, name, val, is_path in assigns:
         if pos < call_pos:
+            if val is None:
+                unknown.add(name)
+                vals.pop(name, None)
+                continue
+            if name in unknown:
+                continue
             bucket = vals.setdefault(name, [])
             if val not in bucket:
                 bucket.append(val)
