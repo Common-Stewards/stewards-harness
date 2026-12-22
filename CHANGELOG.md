@@ -2,6 +2,18 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.6.1
+
+Fail-closed hook bootstrap, multi-org lane binding, and unified read/search/edit path isolation in `team-harness`. Other plugins are unchanged.
+
+- **Cross-platform fail-closed hook bootstrap (`plugins/team-harness/scripts/run_hook.mjs` + `hooks/hooks.json`).** `SessionStart` and `PreToolUse` now run through a zero-dependency Node.js bootstrap that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), spawns Python once, and emits deterministic `PreToolUse` `deny` JSON when Python 3.9+ is missing or a guard process exits non-zero.
+- **Unified `noAccessPaths`, `allowedLanes`, and `laneRoots` in `GuardConfig` (`unwrap.py`, `guard_actions.py`, `check_python_env.py`).**
+  - Expanded `PreToolUse` matcher to cover `Read`, `Glob`, `Grep`, `LS`, `Edit`, `Write`, `MultiEdit`, and `NotebookEdit` alongside `mcp__.*`, `Bash`, and `PowerShell`.
+  - Added `"noAccessPaths"` (total read, search, edit, shell, and inline-interpreter `deny`, evaluated with home-variable and `realpath` expansion) and malformed-`guard.json` fail-closed `config_error` handling.
+  - Added optional multi-org lane isolation via `"allowedLanes"` and `"laneRoots"` in `${CLAUDE_CONFIG_DIR}/guard.json` paired with `` - **Lane:** `<lane>` `` in `.claude/harness.md` (single-org machines omitting `"allowedLanes"` keep zero-config behavior; `"allowedLanes": []` locks a default profile).
+  - Added `file_edit_decision()` protecting `~/.claude*`, `~/.ssh`, `~/.gemini/config`, `protectedPaths`, and `protectedVolumes` on direct file edits while prompting (`ask`) on `.claude/`, `.github/workflows/`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `.mcp.json`.
+  - Upgraded `"ask"` verdicts to `"deny"` whenever `permission_mode` skips interactive confirmation (`"bypassPermissions"`, `"dontAsk"`, `"acceptEdits"`).
+
 ## 0.6.0
 
 Streamlined against Anthropic's "Unhobbling agent harnesses" (claude.dev, 2026-12-08): remove structure current models no longer need, keep approvals, hard limits and boundary tools.

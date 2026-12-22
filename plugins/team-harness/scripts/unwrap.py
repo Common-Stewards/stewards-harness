@@ -91,6 +91,73 @@ def is_under(path_norm, prefix_norm):
     return path_norm == pref or path_norm.startswith(pref + "/")
 
 
+def _strip_flag_prefix(token):
+    """Strip `--flag=`, `-Path:`, `-LiteralPath:`, `of=`, or `file:///` prefixes from a token."""
+    if not token:
+        return ""
+    t = str(token).strip().strip('"').strip("'")
+    if t.startswith("--") and "=" in t:
+        return t.split("=", 1)[1].strip().strip('"').strip("'")
+    m_ps = re.match(r"^-[A-Za-z][A-Za-z0-9_-]*:(.+)$", t)
+    if m_ps:
+        return m_ps.group(1).strip().strip('"').strip("'")
+    if re.match(r"^(?:of|if)=(.+)$", t, re.I):
+        return t.split("=", 1)[1].strip().strip('"').strip("'")
+    if re.match(r"^file:///", t, re.I):
+        rest = re.sub(r"^file:///", "", t, flags=re.I)
+        if not re.match(r"^[A-Za-z]:", rest):
+            rest = "/" + rest
+        return rest
+    return t
+
+
+def _expand_home_anywhere(text):
+    """Expand ~, $HOME, ${HOME}, $env:USERPROFILE, %USERPROFILE%, %HOMEPATH% anywhere in text."""
+    if not text:
+        return ""
+    home_dir = os.path.expanduser("~").replace("\\", "/")
+    out = re.sub(
+        r"(?:\$\{HOME\}|\$HOME|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%|%HOMEPATH%)(?=[/\\'\";\s]|$)",
+        lambda _: home_dir,
+        text,
+        flags=re.I,
+    )
+    out = re.sub(r"(^|[\s'\"=(])~(?=[/\\])", lambda m: m.group(1) + home_dir, out)
+    return out
+
+
+def norm_real_paths(raw_target, cwd=""):
+    """Return normalized path candidates (logical + realpath-resolved) for `raw_target`."""
+    if not raw_target:
+        return []
+    cleaned = _strip_flag_prefix(raw_target)
+    if not cleaned or cleaned.startswith("-"):
+        return []
+    expanded = _expand_home_vars(cleaned)
+    if expanded.startswith(("$", "%")):
+        return []
+    out = []
+    n1 = norm_path(expanded, cwd=cwd)
+    if n1:
+        out.append(n1)
+    git_bash_drive = re.match(r"^/([A-Za-z])(/.*)?$", expanded)
+    if git_bash_drive:
+        alt = norm_path(f"{git_bash_drive.group(1).upper()}:{git_bash_drive.group(2) or '/'}")
+        if alt and alt not in out:
+            out.append(alt)
+    try:
+        fs_cand = to_windows(expanded)
+        if not absolute(fs_cand) and cwd:
+            fs_cand = os.path.join(to_windows(cwd), fs_cand)
+        if absolute(fs_cand) and not any(ch in fs_cand for ch in "*?<>|"):
+            rp = norm_path(os.path.realpath(fs_cand))
+            if rp and rp not in out:
+                out.append(rp)
+    except Exception:
+        pass
+    return out
+
+
 def basename_lower(token):
     t = token.strip().strip('"').strip("'")
     t = t.replace("\\", "/")
@@ -149,6 +216,12 @@ class GuardConfig:
     repo_is_shared_checkout: bool = False
     repo_owner_only_merge: bool = False
     is_worktree_fn: object = None  # optional test override: fn(repo_root) -> bool
+    repo_lane: str = ""
+    allowed_lanes: list = field(default_factory=list)
+    lane_check_enabled: bool = False
+    lane_roots: dict = field(default_factory=dict)
+    no_access_paths: list = field(default_factory=list)
+    config_error: str = ""
 
 
 def has_owner_only_merge_policy(text):
@@ -189,45 +262,86 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
 
     # 1. Per-machine guard.json
     guard_json = os.path.join(cdir, "guard.json")
-    try:
-        if os.path.isfile(guard_json):
+    if os.path.isfile(guard_json):
+        data = None
+        try:
             with open(guard_json, encoding="utf-8") as f:
                 data = json.load(f)
-            for item in data.get("protectedVolumes") or []:
-                if isinstance(item, dict):
-                    label = str(item.get("label") or "").strip()
-                    marker = str(item.get("markerFile") or "").strip()
-                    allow_rel = [str(x) for x in (item.get("allowMoveInto") or []) if x]
-                else:
-                    label, marker, allow_rel = str(item).strip(), "", []
-                root = ""
-                if label and label.lower() in labels:
-                    root = labels[label.lower()]
-                elif marker and os.name == "nt":
-                    for letter in string.ascii_uppercase:
-                        if os.path.exists(f"{letter}:\\{marker}"):
-                            root = f"{letter.lower()}:/"
-                            break
-                if root:
-                    allow_norm = [
-                        norm_path(a, cwd=root) if not absolute(a) else norm_path(a)
-                        for a in allow_rel
-                    ]
-                    cfg.protected_volumes.append(
-                        ProtectedVolume(label=label or marker, root=root, allow_move_into=allow_norm)
-                    )
-            for p in data.get("protectedPaths") or []:
-                if p:
-                    cfg.machine_protected_paths.append(norm_path(str(p)))
-            for p in data.get("sharedCheckouts") or []:
-                if p:
-                    cfg.shared_checkouts.append(norm_path(str(p)))
-            for b in data.get("protectedBranches") or []:
-                b_str = str(b).strip()
-                if b_str and "<" not in b_str:
-                    cfg.protected_branches.add(b_str)
-    except Exception:
-        pass
+        except Exception as exc:
+            cfg.config_error = f"Invalid JSON in {guard_json}: {exc}"
+        if data is not None and not isinstance(data, dict):
+            cfg.config_error = f"Invalid guard.json root in {guard_json}: expected JSON object"
+            data = None
+        if isinstance(data, dict):
+            try:
+                for item in data.get("protectedVolumes") or []:
+                    if isinstance(item, dict):
+                        label = str(item.get("label") or "").strip()
+                        marker = str(item.get("markerFile") or "").strip()
+                        allow_rel = [str(x) for x in (item.get("allowMoveInto") or []) if x]
+                    else:
+                        label, marker, allow_rel = str(item).strip(), "", []
+                    root = ""
+                    if label and label.lower() in labels:
+                        root = labels[label.lower()]
+                    elif marker and os.name == "nt":
+                        for letter in string.ascii_uppercase:
+                            if os.path.exists(f"{letter}:\\{marker}"):
+                                root = f"{letter.lower()}:/"
+                                break
+                    if root:
+                        allow_norm = [
+                            norm_path(a, cwd=root) if not absolute(a) else norm_path(a)
+                            for a in allow_rel
+                        ]
+                        cfg.protected_volumes.append(
+                            ProtectedVolume(label=label or marker, root=root, allow_move_into=allow_norm)
+                        )
+                for p in data.get("protectedPaths") or []:
+                    if p:
+                        cfg.machine_protected_paths.append(norm_path(str(p)))
+                for p in data.get("sharedCheckouts") or []:
+                    if p:
+                        cfg.shared_checkouts.append(norm_path(str(p)))
+                for b in data.get("protectedBranches") or []:
+                    b_str = str(b).strip()
+                    if b_str and "<" not in b_str:
+                        cfg.protected_branches.add(b_str)
+                if "allowedLanes" in data:
+                    raw_lanes = data.get("allowedLanes")
+                    if not isinstance(raw_lanes, list):
+                        cfg.config_error = f"Invalid allowedLanes in {guard_json}: expected JSON array"
+                    else:
+                        cfg.lane_check_enabled = True
+                        cfg.allowed_lanes = [str(x).strip().lower() for x in raw_lanes if str(x).strip()]
+                if "laneRoots" in data and data.get("laneRoots") is not None:
+                    raw_roots = data.get("laneRoots")
+                    if not isinstance(raw_roots, dict):
+                        cfg.config_error = f"Invalid laneRoots in {guard_json}: expected JSON object"
+                    else:
+                        for raw_prefix, raw_lane in raw_roots.items():
+                            ln = str(raw_lane or "").strip().lower()
+                            if not ln:
+                                continue
+                            for cand in norm_real_paths(str(raw_prefix)):
+                                if cand:
+                                    cfg.lane_roots[cand] = ln
+                if "noAccessPaths" in data and data.get("noAccessPaths") is not None:
+                    raw_nap = data.get("noAccessPaths")
+                    if not isinstance(raw_nap, list):
+                        cfg.config_error = f"Invalid noAccessPaths in {guard_json}: expected JSON array"
+                    else:
+                        seen_nap = set()
+                        for raw_p in raw_nap:
+                            if not raw_p:
+                                continue
+                            for cand in norm_real_paths(str(raw_p)):
+                                if cand and cand not in seen_nap:
+                                    seen_nap.add(cand)
+                                    cfg.no_access_paths.append(cand)
+            except Exception as exc:
+                if not cfg.config_error:
+                    cfg.config_error = f"Error loading {guard_json}: {exc}"
 
     # 2. Project .claude/harness.md & .claude/guard-paths.json
     repo_root = find_repo_root(cwd)
@@ -247,6 +361,11 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                     br = m_branch.group(1).strip()
                     if br and not any(ch in br for ch in "<> "):
                         cfg.protected_branches.add(br)
+                m_lane = re.search(r"-\s*\*\*Lane:\*\*\s*`([^`]+)`", text, re.I)
+                if m_lane:
+                    ln = m_lane.group(1).strip().lower()
+                    if ln and not any(ch in ln for ch in "<> "):
+                        cfg.repo_lane = ln
         except Exception:
             pass
 
@@ -2344,5 +2463,230 @@ def check_shared_checkout(command, cwd, config):
             return "deny", f"Blocked: `git clean -f` in a shared checkout. {reason_tail}"
         if sub == "stash" and (not rest or rest[0] not in ("list", "show")):
             return "deny", f"Blocked: `git stash` mutates working state in a shared checkout. {reason_tail}"
+
+    return None, ""
+
+
+# ------------------------------------------------------------------ lane binding & noAccessPaths (0.6.1)
+
+
+def _single_norm_lane(cand_norm, lane_roots):
+    """Return longest matching prefix's lane ID for one normalized candidate path."""
+    if not cand_norm or not lane_roots:
+        return ""
+    best_prefix = ""
+    best_lane = ""
+    for prefix, lane in lane_roots.items():
+        if is_under(cand_norm, prefix) and len(prefix) > len(best_prefix):
+            best_prefix = prefix
+            best_lane = lane
+    return best_lane
+
+
+def resolve_path_lanes(raw_target, cwd, lane_roots):
+    """Return ordered list of distinct non-empty lane IDs resolved across logical + realpath candidates."""
+    if not raw_target or not lane_roots:
+        return []
+    lanes = []
+    for cand in norm_real_paths(raw_target, cwd=cwd):
+        ln = _single_norm_lane(cand, lane_roots)
+        if ln and ln not in lanes:
+            lanes.append(ln)
+    return lanes
+
+
+def resolve_path_lane(raw_target, cwd, lane_roots):
+    """Return single longest-prefix lane ID for `raw_target` (or '' if unmapped)."""
+    lanes = resolve_path_lanes(raw_target, cwd, lane_roots)
+    return lanes[0] if lanes else ""
+
+
+def _read_other_repo_lane(raw_target, cwd, current_repo_root):
+    """If `raw_target` points into a different Git repo, read its `.claude/harness.md` Lane tag."""
+    if not raw_target:
+        return ""
+    cleaned = _expand_home_vars(_strip_flag_prefix(raw_target))
+    if not cleaned or cleaned.startswith(("$", "%", "-")):
+        return ""
+    fs_cand = to_windows(cleaned)
+    if not absolute(fs_cand) and cwd:
+        fs_cand = os.path.join(to_windows(cwd), fs_cand)
+    probe_dir = fs_cand if os.path.isdir(fs_cand) else os.path.dirname(fs_cand)
+    other_root = find_repo_root(probe_dir)
+    if not other_root:
+        return ""
+    if current_repo_root and norm_path(other_root) == norm_path(current_repo_root):
+        return ""
+    hmd = os.path.join(other_root, ".claude", "harness.md")
+    try:
+        if os.path.isfile(hmd):
+            with open(hmd, encoding="utf-8", errors="ignore") as f:
+                m_lane = re.search(r"-\s*\*\*Lane:\*\*\s*`([^`]+)`", f.read(), re.I)
+            if m_lane:
+                ln = m_lane.group(1).strip().lower()
+                if ln and not any(ch in ln for ch in "<> "):
+                    return ln
+    except Exception:
+        pass
+    return ""
+
+
+def resolve_effective_lane(cwd, target_paths, config):
+    """Return (effective_lane, conflict_reason) comparing `laneRoots` and `.claude/harness.md`."""
+    cwd_lanes = resolve_path_lanes(cwd, "", config.lane_roots) if cwd else []
+    if len(cwd_lanes) > 1:
+        return "", f"Lane conflict on working directory: symlink crosses {cwd_lanes}"
+    root_lane = cwd_lanes[0] if cwd_lanes else ""
+    repo_lane = (config.repo_lane or "").strip().lower()
+
+    if root_lane and repo_lane and root_lane != repo_lane:
+        return (
+            "",
+            f"Lane conflict: path root is '{root_lane}' while .claude/harness.md declares '{repo_lane}'",
+        )
+
+    eff_lane = repo_lane or root_lane
+
+    for tp in target_paths or []:
+        tp_lanes = resolve_path_lanes(tp, cwd, config.lane_roots)
+        if len(tp_lanes) > 1:
+            return "", f"Lane conflict on target '{tp}': symlink crosses {tp_lanes}"
+        tp_root_lane = tp_lanes[0] if tp_lanes else ""
+        tp_repo_lane = _read_other_repo_lane(tp, cwd, config.repo_root)
+        if tp_root_lane and tp_repo_lane and tp_root_lane != tp_repo_lane:
+            return (
+                "",
+                f"Lane conflict on target '{tp}': path root is '{tp_root_lane}' while target .claude/harness.md declares '{tp_repo_lane}'",
+            )
+        tp_lane = tp_repo_lane or tp_root_lane
+        if tp_lane and config.lane_check_enabled and tp_lane not in config.allowed_lanes:
+            return tp_lane, ""
+
+    return eff_lane, ""
+
+
+def match_no_access_path(raw_target, cwd, config):
+    """Return the matched normalized `noAccessPaths` prefix for `raw_target`, or ''."""
+    if not raw_target or not config or not config.no_access_paths:
+        return ""
+    for cand in norm_real_paths(raw_target, cwd=cwd):
+        for nap in config.no_access_paths:
+            if is_under(cand, nap):
+                return nap
+    return ""
+
+
+def check_no_access_paths(targets, cwd, config):
+    """Return ('deny', reason) if `cwd` or any target in `targets` hits `config.no_access_paths`."""
+    if not config or not config.no_access_paths:
+        return None, ""
+    if cwd:
+        hit_cwd = match_no_access_path(cwd, "", config)
+        if hit_cwd:
+            return (
+                "deny",
+                f"Blocked (noAccessPaths): working directory is inside restricted path ({hit_cwd}).",
+            )
+    for tgt in targets or []:
+        hit = match_no_access_path(tgt, cwd, config)
+        if hit:
+            return (
+                "deny",
+                f"Blocked (noAccessPaths): target '{tgt}' resolves inside restricted path ({hit}).",
+            )
+    return None, ""
+
+
+def _check_shell_candidate_path(raw_cand, base_dir, config):
+    """Check one shell/interpreter path candidate against `noAccessPaths` and `allowedLanes`."""
+    hit = match_no_access_path(raw_cand, base_dir, config)
+    if hit:
+        return (
+            "deny",
+            f"Blocked (noAccessPaths): command target '{raw_cand}' resolves inside restricted path ({hit}).",
+        )
+    if config.lane_check_enabled and config.lane_roots:
+        lanes = resolve_path_lanes(raw_cand, base_dir, config.lane_roots)
+        if len(lanes) > 1:
+            return (
+                "deny",
+                f"Blocked (lane isolation): command target '{raw_cand}' crosses lanes {lanes}.",
+            )
+        if lanes and lanes[0] not in config.allowed_lanes:
+            return (
+                "deny",
+                f"Blocked (lane isolation): command target '{raw_cand}' resolves to lane '{lanes[0]}' "
+                f"(allowedLanes={config.allowed_lanes}).",
+            )
+    return None, ""
+
+
+def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_original_command=""):
+    """Check `noAccessPaths` (and disallowed `laneRoots`) across shell commands and inline code."""
+    if not config or (not config.no_access_paths and not (config.lane_check_enabled and config.lane_roots)):
+        return None, ""
+
+    if cwd:
+        v_cwd = _check_shell_candidate_path(cwd, "", config)
+        if v_cwd[0]:
+            return v_cwd
+
+    lit_re = re.compile(r"""(?:'([^']{1,400})'|"([^"]{1,400})")""")
+    home_dir = to_windows(os.path.expanduser("~"))
+
+    for cmd in all_cmds or []:
+        folder = to_windows(cwd) if cwd else ""
+        for seg, _ in iter_expanded_segments(cmd):
+            raw_tokens = tokenize_cmd(seg)
+            tokens = strip_command_prefixes(raw_tokens)
+            if not tokens:
+                continue
+            head = basename_lower(tokens[0])
+            if head in ("cd", "pushd", "set-location", "sl") and len(tokens) > 1:
+                tgt = _expand_home_vars(_strip_flag_prefix(tokens[-1]))
+                if tgt and not tgt.startswith(("$", "%")):
+                    win_tgt = to_windows(tgt)
+                    folder = win_tgt if (absolute(win_tgt) or not folder) else os.path.join(folder, win_tgt)
+                    v_dir = _check_shell_candidate_path(folder, "", config)
+                    if v_dir[0]:
+                        return v_dir
+            for tok in raw_tokens:
+                candidates = [tok]
+                if "," in tok and not tok.startswith(("{", "[")):
+                    candidates.extend(p for p in tok.split(",") if p)
+                for part in candidates:
+                    v_tok = _check_shell_candidate_path(part, folder, config)
+                    if v_tok[0]:
+                        return v_tok
+
+    for _, code in interp_snippets or []:
+        uses_home = bool(re.search(r"expanduser|Path\.home|USERPROFILE|\bHOME\b", code, re.I))
+        for m in lit_re.finditer(code):
+            lit = m.group(1) or m.group(2)
+            if not lit:
+                continue
+            v_lit = _check_shell_candidate_path(lit, cwd, config)
+            if v_lit[0]:
+                return v_lit
+            if uses_home and not absolute(lit):
+                v_home = _check_shell_candidate_path(lit, home_dir, config)
+                if v_home[0]:
+                    return v_home
+
+    if config.no_access_paths:
+        texts = [raw_original_command] + list(all_cmds or []) + [code for _, code in (interp_snippets or [])]
+        for txt in texts:
+            if not txt:
+                continue
+            norm_txt = _expand_home_anywhere(txt).replace("\\\\", "/").replace("\\", "/")
+            norm_txt = re.sub(r"/+", "/", norm_txt)
+            if os.name == "nt" or any(re.match(r"^[a-z]:/", p) for p in config.no_access_paths):
+                norm_txt = norm_txt.lower()
+            for nap in config.no_access_paths:
+                if re.search(re.escape(nap) + r"(?=[/'\"\s);,\]}]|$)", norm_txt):
+                    return (
+                        "deny",
+                        f"Blocked (noAccessPaths): shell command references restricted path ({nap}).",
+                    )
 
     return None, ""

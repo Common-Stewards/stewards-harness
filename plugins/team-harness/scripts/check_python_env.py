@@ -10,6 +10,9 @@ import os
 import shutil
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import unwrap  # noqa: E402
+
 
 def _is_windows_apps_stub(path_str):
     if not path_str:
@@ -24,8 +27,9 @@ def check_env(
     which_fn=shutil.which,
     env=None,
     isfile_fn=os.path.isfile,
+    cwd=None,
 ):
-    """Return (exe, warnings) checking Python 3.9+, Store stubs, and guard.json."""
+    """Return (exe, warnings) checking Python 3.9+, Store stubs, guard.json, and optional lane binding."""
     exe = os.path.abspath(executable or sys.executable or "")
     ver = version_info or sys.version_info
     env_map = env if env is not None else os.environ
@@ -61,22 +65,50 @@ def check_env(
             f"No guard.json found at {guard_path}; machine-local volume/path/shared-checkout protections are not configured. "
             "Copy guard.json.example from stewards-harness to enable them."
         )
-    else:
-        if os.path.isfile(guard_path):
-            try:
-                with open(guard_path, encoding="utf-8") as f:
-                    json.load(f)
-            except Exception as exc:
+    elif os.path.isfile(guard_path):
+        active_cwd = cwd or os.getcwd()
+        cfg = unwrap.load_guard_config(active_cwd, config_dir=config_dir, volume_labels={})
+        if cfg.config_error:
+            warnings.append(
+                f"guard.json at {guard_path} is unreadable or invalid ({cfg.config_error}); PreToolUse will fail closed until fixed."
+            )
+        elif cfg.lane_check_enabled:
+            if not cfg.allowed_lanes:
                 warnings.append(
-                    f"guard.json at {guard_path} is unreadable or invalid JSON ({type(exc).__name__}); machine-local protections are skipped."
+                    f"Active profile ({config_dir}) has allowedLanes=[]; PreToolUse will deny tool calls unless launched via Invoke-ClaudeLane.ps1 (cc)."
                 )
+            else:
+                eff_lane, conflict = unwrap.resolve_effective_lane(active_cwd, [], cfg)
+                if conflict:
+                    warnings.append(f"Lane conflict in {active_cwd}: {conflict} (PreToolUse will deny tool calls).")
+                elif not eff_lane:
+                    warnings.append(
+                        f"Working directory ({active_cwd}) has no mapped lane in laneRoots or .claude/harness.md "
+                        f"(allowedLanes={cfg.allowed_lanes}); PreToolUse will deny tool calls."
+                    )
+                elif eff_lane not in cfg.allowed_lanes:
+                    warnings.append(
+                        f"Working directory lane '{eff_lane}' is not in allowedLanes={cfg.allowed_lanes} for {config_dir}; "
+                        "PreToolUse will deny tool calls."
+                    )
 
     return exe, warnings
 
 
-def main():
+def main(stdin=None):
     try:
-        _, warnings = check_env()
+        stream = stdin if stdin is not None else sys.stdin
+        cwd = None
+        if stream is not None and not stream.isatty():
+            raw = stream.read()
+            if raw and raw.strip():
+                try:
+                    payload = json.loads(raw)
+                    if isinstance(payload, dict) and payload.get("cwd"):
+                        cwd = str(payload["cwd"])
+                except Exception:
+                    pass
+        _, warnings = check_env(cwd=cwd)
         if warnings:
             print("WARNING (team-harness SessionStart check):")
             for item in warnings:

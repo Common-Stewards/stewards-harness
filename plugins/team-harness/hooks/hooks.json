@@ -1,14 +1,15 @@
 {
-  "description": "Team harness guard: SessionStart checks Python and guard.json (fail-open); PreToolUse holds connector actions that reach people or can't be undone, pushes to the default branch, production commands, gh auth switch, and wrapped forms for a person's yes while refusing ad-platform writes and destructive ops on protected paths.",
+  "description": "Team harness guard: SessionStart checks Python, guard.json, and optional lane binding; PreToolUse runs through fail-closed Node bootstrap (run_hook.mjs) across connector, shell, read/search, and file-edit tools to enforce noAccessPaths, lane isolation, protected volumes/paths, non-interactive ask->deny upgrade, and human confirmation for outward or irreversible actions.",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "python",
+            "command": "node",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/scripts/check_python_env.py"
+              "${CLAUDE_PLUGIN_ROOT}/scripts/run_hook.mjs",
+              "session-start"
             ],
             "timeout": 10
           }
@@ -17,13 +18,14 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__.*|Bash|PowerShell",
+        "matcher": "mcp__.*|Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit|Read|Glob|Grep|LS",
         "hooks": [
           {
             "type": "command",
-            "command": "python",
+            "command": "node",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/scripts/guard_actions.py"
+              "${CLAUDE_PLUGIN_ROOT}/scripts/run_hook.mjs",
+              "pre-tool-use"
             ],
             "timeout": 20
           }

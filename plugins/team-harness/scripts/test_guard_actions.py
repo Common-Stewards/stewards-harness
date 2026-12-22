@@ -6,6 +6,9 @@ Run: python plugins/team-harness/scripts/test_guard_actions.py
 import base64
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -236,6 +239,24 @@ class PythonEnvCheckTests(unittest.TestCase):
 
 
 class Main(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._prev_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+        self._prev_fc = os.environ.get("STEWARDS_FAIL_CLOSED")
+        os.environ["CLAUDE_CONFIG_DIR"] = self._tmp.name
+        os.environ.pop("STEWARDS_FAIL_CLOSED", None)
+
+    def tearDown(self):
+        if self._prev_cfg is None:
+            os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        else:
+            os.environ["CLAUDE_CONFIG_DIR"] = self._prev_cfg
+        if self._prev_fc is None:
+            os.environ.pop("STEWARDS_FAIL_CLOSED", None)
+        else:
+            os.environ["STEWARDS_FAIL_CLOSED"] = self._prev_fc
+        self._tmp.cleanup()
+
     def run_main(self, payload):
         old_in, old_out = sys.stdin, sys.stdout
         sys.stdin, sys.stdout = io.StringIO(payload), io.StringIO()
@@ -256,7 +277,7 @@ class Main(unittest.TestCase):
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_silent_and_fail_open_on_reads_and_bad_input(self):
-        """R1/A1: fail open on malformed stdin so broken hooks never halt chats."""
+        """R1/A1: fail open on malformed stdin when no guard.json is installed on unconfigured machines."""
         self.assertEqual(self.run_main(json.dumps({"tool_name": "Read", "tool_input": {}})), (0, ""))
         self.assertEqual(self.run_main("not json"), (0, ""))
         self.assertEqual(self.run_main(""), (0, ""))
@@ -270,6 +291,409 @@ class Main(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+class UnifiedGuards061Tests(unittest.TestCase):
+    """v0.6.1: run_hook.mjs, allowedLanes, laneRoots, noAccessPaths, file_edit_decision, permission_mode."""
+
+    def test_single_org_backward_compat_without_allowed_lanes(self):
+        cfg = unwrap.GuardConfig()
+        self.assertFalse(cfg.lane_check_enabled)
+        self.assertIsNone(
+            guard.decide({"tool_name": "Read", "tool_input": {"file_path": "C:/repo/README.md"}, "cwd": "C:/repo"}, config=cfg)[0]
+        )
+        self.assertIsNone(
+            guard.decide({"tool_name": "Edit", "tool_input": {"file_path": "C:/repo/src/app.py"}, "cwd": "C:/repo"}, config=cfg)[0]
+        )
+        self.assertEqual(
+            guard.decide(
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "git push origin main"},
+                    "cwd": "C:/repo",
+                    "permission_mode": "default",
+                },
+                branch_of=lambda _: "main",
+                config=cfg,
+            )[0],
+            "ask",
+        )
+
+    def test_non_interactive_permission_mode_upgrades_ask_to_deny(self):
+        cfg = unwrap.GuardConfig()
+        for mode in ("bypassPermissions", "dontAsk", "acceptEdits"):
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "git push origin main"},
+                        "cwd": "C:/repo",
+                        "permission_mode": mode,
+                    },
+                    branch_of=lambda _: "main",
+                    config=cfg,
+                )[0],
+                "deny",
+                mode,
+            )
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": "gh pr merge 5 --admin"},
+                        "cwd": "C:/repo",
+                        "permission_mode": mode,
+                    },
+                    config=cfg,
+                )[0],
+                "deny",
+                mode,
+            )
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": "C:/repo/.claude/settings.json"},
+                        "cwd": "C:/repo",
+                        "permission_mode": mode,
+                    },
+                    config=cfg,
+                )[0],
+                "deny",
+                mode,
+            )
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": "mcp__claude_ai_Gmail__send_message",
+                        "tool_input": {},
+                        "cwd": "C:/repo",
+                        "permission_mode": mode,
+                    },
+                    config=cfg,
+                )[0],
+                "deny",
+                mode,
+            )
+        # plan mode stays interactive ask
+        self.assertEqual(
+            guard.decide(
+                {
+                    "tool_name": "Edit",
+                    "tool_input": {"file_path": "C:/repo/CLAUDE.md"},
+                    "cwd": "C:/repo",
+                    "permission_mode": "plan",
+                },
+                config=cfg,
+            )[0],
+            "ask",
+        )
+
+    def test_no_access_paths_across_read_grep_shell_env_python_and_symlink(self):
+        with tempfile.TemporaryDirectory() as td:
+            restricted = Path(td, "restricted-org")
+            restricted.mkdir()
+            (restricted / "secret.md").write_text("top secret", encoding="utf-8")
+            work = Path(td, "allowed-work")
+            work.mkdir()
+            link_path = work / "linked-secret"
+            symlink_created = False
+            try:
+                os.symlink(str(restricted), str(link_path), target_is_directory=True)
+                symlink_created = True
+            except OSError:
+                pass
+
+            cfg_dir = Path(td, "cfg")
+            cfg_dir.mkdir()
+            (cfg_dir / "guard.json").write_text(
+                json.dumps({"noAccessPaths": [str(restricted), "~/Documents/restricted-vault"]}),
+                encoding="utf-8",
+            )
+            cfg = unwrap.load_guard_config(str(work), config_dir=str(cfg_dir), volume_labels={})
+
+            for tool, inp in [
+                ("Read", {"file_path": str(restricted / "secret.md")}),
+                ("Grep", {"path": str(restricted), "pattern": "secret"}),
+                ("Glob", {"path": str(td), "pattern": "restricted-org/*.md"}),
+                ("LS", {"path": str(restricted)}),
+                ("Bash", {"command": r"Get-Content $env:USERPROFILE\Documents\restricted-vault\notes.md"}),
+                ("Bash", {"command": f"python -c \"print(open(r'{restricted / 'secret.md'}').read())\""}),
+                ("Bash", {"command": "python -c \"import pathlib; print((pathlib.Path.home() / 'Documents/restricted-vault/a.md').read_text())\""}),
+            ]:
+                dec, _ = guard.decide({"tool_name": tool, "tool_input": inp, "cwd": str(work)}, config=cfg)
+                self.assertEqual(dec, "deny", f"{tool} {inp}")
+
+            if symlink_created:
+                dec_sym, _ = guard.decide(
+                    {"tool_name": "Read", "tool_input": {"file_path": str(link_path / "secret.md")}, "cwd": str(work)},
+                    config=cfg,
+                )
+                self.assertEqual(dec_sym, "deny")
+
+    def test_file_edit_decision_self_protection_volumes_and_worktrees(self):
+        vol = unwrap.ProtectedVolume(
+            label="ARCHIVE_SSD",
+            root="f:/",
+            allow_move_into=["f:/inbox/offload"],
+        )
+        cfg = unwrap.GuardConfig(
+            protected_volumes=[vol],
+            machine_protected_paths=["g:/shared drives/example-shared-drive"],
+            repo_protected_paths=["c:/repo/protected-docs"],
+            repo_override_token="REPO_FILE_OVERRIDE:",
+        )
+        for bad_path in (
+            "~/.claude-org-a/guard.json",
+            "~/.claude/settings.json",
+            "~/.ssh/config",
+            "~/.gemini/config/guard.json",
+            "G:/Shared drives/Example-Shared-Drive/budget.xlsx",
+            "C:/repo/protected-docs/policy.md",
+            "F:/Catalog/master.db",
+        ):
+            dec, _ = guard.decide(
+                {"tool_name": "Write", "tool_input": {"file_path": bad_path}, "cwd": "C:/repo"},
+                config=cfg,
+            )
+            self.assertEqual(dec, "deny", bad_path)
+
+        # allowMoveInto subfolder on protected volume is allowed
+        self.assertIsNone(
+            guard.decide(
+                {"tool_name": "Write", "tool_input": {"file_path": "F:/Inbox/Offload/note.md"}, "cwd": "C:/repo"},
+                config=cfg,
+            )[0]
+        )
+
+        # Steering files ask in interactive default mode
+        for ask_path in (
+            "C:/repo/.claude/settings.json",
+            "C:/repo/.github/workflows/ci.yml",
+            "C:/repo/CLAUDE.md",
+            "C:/repo/AGENTS.md",
+            "C:/repo/GEMINI.md",
+            "C:/repo/.mcp.json",
+        ):
+            dec, _ = guard.decide(
+                {"tool_name": "Edit", "tool_input": {"file_path": ask_path}, "cwd": "C:/repo"},
+                config=cfg,
+            )
+            self.assertEqual(dec, "ask", ask_path)
+
+        # Normal source edit inside a real `.claude/worktrees/<name>` linked worktree must NOT false-positive as `.claude/`
+        with tempfile.TemporaryDirectory() as td:
+            wt = Path(td, "primary", ".claude", "worktrees", "feat-branch")
+            (wt / "src").mkdir(parents=True)
+            (wt / ".git").write_text("gitdir: ../../../.git/worktrees/feat-branch\n", encoding="utf-8")
+            wt_cfg = unwrap.load_guard_config(str(wt), config_dir=td, volume_labels={})
+            self.assertIsNone(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": str(wt / "src" / "main.py")}, "cwd": str(wt)},
+                    config=wt_cfg,
+                )[0]
+            )
+            self.assertEqual(
+                guard.decide(
+                    {"tool_name": "Edit", "tool_input": {"file_path": str(wt / ".claude" / "harness.md")}, "cwd": str(wt)},
+                    config=wt_cfg,
+                )[0],
+                "ask",
+            )
+
+    def test_lane_isolation_longest_prefix_conflicts_and_malformed_config(self):
+        with tempfile.TemporaryDirectory() as td:
+            org_a = Path(td, "org-a-repo")
+            org_b_parent = Path(td, "org-b")
+            nested_org_a = org_b_parent / "shared-map-org-a"
+            org_c = Path(td, "org-c-repo")
+            personal = Path(td, "personal-notes")
+            unmapped = Path(td, "unmapped-home")
+            for p in (org_a, org_b_parent, nested_org_a, org_c, personal, unmapped):
+                p.mkdir(parents=True, exist_ok=True)
+
+            (org_a / ".git").mkdir()
+            (org_a / ".claude").mkdir()
+            (org_a / ".claude" / "harness.md").write_text("# Profile\n- **Lane:** `org-a`\n", encoding="utf-8")
+
+            cfg_dir = Path(td, "claude-org-a")
+            cfg_dir.mkdir()
+            lane_roots = {
+                str(org_a): "org-a",
+                str(org_b_parent): "org-b",
+                str(nested_org_a): "org-a",
+                str(org_c): "org-c",
+                str(personal): "personal",
+            }
+            (cfg_dir / "guard.json").write_text(
+                json.dumps({"allowedLanes": ["org-a", "personal"], "laneRoots": lane_roots}),
+                encoding="utf-8",
+            )
+
+            # Allowed: org-a, nested longest-prefix org-a inside org-b, and personal
+            for allowed_cwd in (org_a, nested_org_a, personal):
+                c = unwrap.load_guard_config(str(allowed_cwd), config_dir=str(cfg_dir), volume_labels={})
+                self.assertIsNone(
+                    guard.decide(
+                        {"tool_name": "Read", "tool_input": {"file_path": str(allowed_cwd / "a.md")}, "cwd": str(allowed_cwd)},
+                        config=c,
+                    )[0]
+                )
+
+            # Denied: org-b, org-c, and unmapped directory
+            for denied_cwd in (org_b_parent, org_c, unmapped):
+                c = unwrap.load_guard_config(str(denied_cwd), config_dir=str(cfg_dir), volume_labels={})
+                self.assertEqual(
+                    guard.decide(
+                        {"tool_name": "Read", "tool_input": {"file_path": str(denied_cwd / "a.md")}, "cwd": str(denied_cwd)},
+                        config=c,
+                    )[0],
+                    "deny",
+                )
+
+            # Cross-lane Read from allowed org-a cwd into org-c target is denied
+            c_org_a = unwrap.load_guard_config(str(org_a), config_dir=str(cfg_dir), volume_labels={})
+            self.assertEqual(
+                guard.decide(
+                    {"tool_name": "Read", "tool_input": {"file_path": str(org_c / "secret.md")}, "cwd": str(org_a)},
+                    config=c_org_a,
+                )[0],
+                "deny",
+            )
+
+            # Locked default profile (`allowedLanes: []`) denies everything with cc guidance
+            locked_dir = Path(td, "claude-locked")
+            locked_dir.mkdir()
+            (locked_dir / "guard.json").write_text(
+                json.dumps({"allowedLanes": [], "laneRoots": lane_roots}),
+                encoding="utf-8",
+            )
+            c_locked = unwrap.load_guard_config(str(org_a), config_dir=str(locked_dir), volume_labels={})
+            dec_lock, reason_lock = guard.decide(
+                {"tool_name": "Read", "tool_input": {"file_path": str(org_a / "a.md")}, "cwd": str(org_a)},
+                config=c_locked,
+            )
+            self.assertEqual(dec_lock, "deny")
+            self.assertIn("Invoke-ClaudeLane.ps1", reason_lock)
+
+            # Conflict between laneRoots ('org-a') and .claude/harness.md ('org-c') denies
+            (org_a / ".claude" / "harness.md").write_text("# Profile\n- **Lane:** `org-c`\n", encoding="utf-8")
+            c_conflict = unwrap.load_guard_config(str(org_a), config_dir=str(cfg_dir), volume_labels={})
+            dec_conf, reason_conf = guard.decide(
+                {"tool_name": "Read", "tool_input": {"file_path": str(org_a / "a.md")}, "cwd": str(org_a)},
+                config=c_conflict,
+            )
+            self.assertEqual(dec_conf, "deny")
+            self.assertIn("Lane conflict", reason_conf)
+
+            # Malformed guard.json fails closed (`deny`)
+            bad_dir = Path(td, "claude-bad")
+            bad_dir.mkdir()
+            (bad_dir / "guard.json").write_text("{not valid json", encoding="utf-8")
+            c_bad = unwrap.load_guard_config(str(org_a), config_dir=str(bad_dir), volume_labels={})
+            self.assertTrue(bool(c_bad.config_error))
+            self.assertEqual(
+                guard.decide({"tool_name": "Read", "tool_input": {}, "cwd": str(org_a)}, config=c_bad)[0],
+                "deny",
+            )
+
+    def test_check_python_env_tty_safe_and_lane_warnings(self):
+        class TtyStdin:
+            def isatty(self):
+                return True
+
+            def read(self):
+                raise AssertionError("check_python_env.main() must not read from TTY stdin")
+
+        with tempfile.TemporaryDirectory() as td:
+            Path(td, "guard.json").write_text(json.dumps({"allowedLanes": []}), encoding="utf-8")
+            prev = os.environ.get("CLAUDE_CONFIG_DIR")
+            os.environ["CLAUDE_CONFIG_DIR"] = td
+            old_out = sys.stdout
+            sys.stdout = io.StringIO()
+            try:
+                rc = check_python_env.main(stdin=TtyStdin())
+                out = sys.stdout.getvalue()
+            finally:
+                sys.stdout = old_out
+                if prev is None:
+                    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                else:
+                    os.environ["CLAUDE_CONFIG_DIR"] = prev
+            self.assertEqual(rc, 0)
+            self.assertIn("allowedLanes=[]", out)
+
+    def test_run_hook_mjs_missing_python_stub_skip_and_crash_fail_closed(self):
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "node is required to test run_hook.mjs")
+        run_hook = str(Path(__file__).parent / "run_hook.mjs")
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. PATH containing ONLY a mock WindowsApps stub -> fail-closed deny JSON
+            stub_dir = Path(td, "WindowsApps")
+            stub_dir.mkdir()
+            stub_name = "python.exe" if os.name == "nt" else "python3"
+            (stub_dir / stub_name).write_text("", encoding="utf-8")
+
+            env_no_py = dict(os.environ)
+            env_no_py["PATH"] = str(stub_dir)
+            env_no_py["TEAM_HARNESS_NO_PYTHON_FALLBACK"] = "1"
+            env_no_py["CLAUDE_CONFIG_DIR"] = td
+
+            proc = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Read", "tool_input": {}}),
+                capture_output=True,
+                text=True,
+                env=env_no_py,
+                timeout=15,
+            )
+            self.assertEqual(proc.returncode, 0)
+            parsed = json.loads(proc.stdout)
+            self.assertEqual(parsed["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # 2. Crashing Python script -> fail-closed deny JSON (Claude and --agy formats)
+            crash_py = Path(td, "crash_guard.py")
+            crash_py.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+            real_py_dir = str(Path(sys.executable).parent)
+            env_with_py = dict(os.environ)
+            env_with_py["PATH"] = os.pathsep.join([str(stub_dir), real_py_dir])
+            env_with_py["TEAM_HARNESS_NO_PYTHON_FALLBACK"] = "1"
+            env_with_py["CLAUDE_CONFIG_DIR"] = td
+
+            proc_crash = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use", "--script", str(crash_py)],
+                input="{}",
+                capture_output=True,
+                text=True,
+                env=env_with_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_crash.returncode, 0)
+            self.assertEqual(json.loads(proc_crash.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            proc_agy_crash = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use", "--agy", "--script", str(crash_py)],
+                input="{}",
+                capture_output=True,
+                text=True,
+                env=env_with_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_agy_crash.returncode, 0)
+            self.assertEqual(json.loads(proc_agy_crash.stdout)["decision"], "deny")
+
+            # 3. Valid Python AFTER WindowsApps stub on PATH skips stub and succeeds
+            proc_ok = subprocess.run(
+                [node_bin, run_hook, "pre-tool-use"],
+                input=json.dumps({"tool_name": "Read", "tool_input": {"file_path": "C:/repo/README.md"}, "cwd": "C:/repo"}),
+                capture_output=True,
+                text=True,
+                env=env_with_py,
+                timeout=15,
+            )
+            self.assertEqual(proc_ok.returncode, 0)
+            self.assertEqual(proc_ok.stdout.strip(), "")
 
 
 if __name__ == "__main__":

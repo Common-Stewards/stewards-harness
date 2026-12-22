@@ -10,7 +10,18 @@
   "protectedPaths": [
     "G:/Shared drives/Example-Shared-Drive"
   ],
+  "noAccessPaths": [
+    "G:/Shared drives/Org-Drive",
+    "C:/Users/example/Documents/restricted-org-repo"
+  ],
   "sharedCheckouts": [
     "C:/Users/example/Documents/primary-shared-repo"
-  ]
+  ],
+  "allowedLanes": [
+    "org-a"
+  ],
+  "laneRoots": {
+    "C:/Users/example/Documents/org-a": "org-a",
+    "C:/Users/example/Documents/org-b": "org-b"
+  }
 }

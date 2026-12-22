@@ -8,7 +8,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 | Plugin | Version | License | What it provides |
 |---|---|---|---|
-| **`team-harness`** | `0.6.0` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
+| **`team-harness`** | `0.6.1` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json`/lane diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), cross-platform fail-closed hook bootstrap (`run_hook.mjs`), and Windows-hardened `PreToolUse` action, lane-isolation, `noAccessPaths`, file-edit, & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
 | **`skill-shell-guard`** | `0.1.0` | Apache-2.0 | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
 | **`ambition-kit`** | `0.6.0` | Apache-2.0 | `kickoff-and-red-team` skill: a short kickoff brief (the job behind the request, a measurable target, what is computed vs judged vs approved, unfamiliar-domain constraints) and one adversarial review before handoff; `templates/kickoff-rubric.md` and `templates/decision-tape.md`. |
 | **`doc-deliverables`** | `0.5.1` | Apache-2.0 | Dedicated `docx`, `xlsx`, `pdf` (`FORMS.md`, `REFERENCE.md`), and `writing-two-pass` (Diagnose -> Reconstruct with deterministic fact-preservation and edit-distance checks via `validate_prose.py`) authoring/QA skills adapted for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
@@ -50,7 +50,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 ## Windows & Teammate Notes
 
-- `team-harness` invokes Python in exec form (`"command": "python"`, `"args": [...]`) with fail-open error handling (`SessionStart` + `PreToolUse`) so a missing Python installation or Windows Store alias never blocks interactive chats.
+- `team-harness` runs hooks through a zero-dependency Node.js bootstrap (`plugins/team-harness/scripts/run_hook.mjs`) that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), keeps `SessionStart` warning-only, and fails closed (`deny`) on `PreToolUse` if Python 3.9+ is missing, `guard.json` is malformed, or a guard script exits non-zero.
 - Run `python plugins/team-harness/scripts/check_python_env.py` (or let `SessionStart` warn automatically) to verify `python` resolves to a real Python 3.9+ interpreter (not `WindowsApps`) and `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` is configured.
 - Only enable `skill-shell-guard@stewards-market` on Claude Code `v2.1.332+`.
 

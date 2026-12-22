@@ -554,6 +554,22 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
     for fl in unwrap_flags:
         verdict = _pick_stricter(verdict, fl)
 
+    if cfg.no_access_paths or (cfg.lane_check_enabled and cfg.lane_roots):
+        try:
+            verdict = _pick_stricter(
+                verdict,
+                unwrap.check_no_access_in_shell(
+                    all_cmds, interp_snippets, cwd, cfg, raw_original_command=command
+                ),
+            )
+        except Exception as exc:
+            verdict = _pick_stricter(
+                verdict,
+                ("deny", f"Blocked (fail-closed): shell path check failed ({type(exc).__name__})."),
+            )
+        if verdict[0] == "deny":
+            return verdict
+
     if interp_snippets:
         try:
             verdict = _pick_stricter(
@@ -618,33 +634,219 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
     return verdict
 
 
-# ---------------------------------------------------------------- hook entry point
+# ---------------------------------------------------------------- direct file tools & hook entry point
+
+STEERING_BASENAMES = {"claude.md", "agents.md", "gemini.md", ".mcp.json"}
+
+
+def extract_tool_target_paths(tool_name, tool_input):
+    """Extract target file/directory path arguments across Claude Code read, search, and edit tools."""
+    if not isinstance(tool_input, dict):
+        return []
+    paths = []
+    for key in ("file_path", "notebook_path", "path"):
+        val = tool_input.get(key)
+        if isinstance(val, str) and val.strip():
+            paths.append(val.strip())
+    edits = tool_input.get("edits")
+    if isinstance(edits, list):
+        for item in edits:
+            if isinstance(item, dict):
+                for key in ("file_path", "path"):
+                    val = item.get(key)
+                    if isinstance(val, str) and val.strip():
+                        paths.append(val.strip())
+    pat = tool_input.get("pattern")
+    if tool_name in ("Glob", "Grep") and isinstance(pat, str) and pat.strip():
+        p_clean = pat.strip().replace("\\", "/")
+        prefix_parts = []
+        for part in p_clean.split("/"):
+            if any(ch in part for ch in "*?["):
+                break
+            if part:
+                prefix_parts.append(part)
+        if prefix_parts:
+            base_dir = (
+                tool_input.get("path").strip()
+                if isinstance(tool_input.get("path"), str) and tool_input.get("path").strip()
+                else ""
+            )
+            rel_pref = "/".join(prefix_parts)
+            paths.append(os.path.join(base_dir, rel_pref) if base_dir else rel_pref)
+    return paths
+
+
+def file_edit_decision(tool_name, tool_input, cwd, cfg):
+    """Enforce self-protection, protectedPaths, protectedVolumes, and steering-file `ask` on direct file edits."""
+    targets = extract_tool_target_paths(tool_name, tool_input)
+    verdict = (None, "")
+
+    for raw_target in targets:
+        cands = unwrap.norm_real_paths(raw_target, cwd=cwd)
+        for cand in cands:
+            sys_hit = unwrap._matches_always_protected(raw_target, cand)
+            if sys_hit:
+                return "deny", f"Blocked: `{tool_name}` targets {sys_hit}, which is protected."
+            for nap in cfg.no_access_paths:
+                if unwrap.is_under(cand, nap):
+                    return (
+                        "deny",
+                        f"Blocked (noAccessPaths): `{tool_name}` target '{raw_target}' resolves inside restricted path ({nap}).",
+                    )
+            for vol in cfg.protected_volumes:
+                if unwrap.is_under(cand, vol.root):
+                    if not any(unwrap.is_under(cand, allowed) for allowed in vol.allow_move_into):
+                        return (
+                            "deny",
+                            f"Blocked: `{tool_name}` targets protected volume '{vol.label}' ({vol.root}) outside configured allowMoveInto folders.",
+                        )
+            for mp in cfg.machine_protected_paths:
+                if unwrap.is_under(cand, mp):
+                    return "deny", f"Blocked: `{tool_name}` targets protected path ({mp})."
+            for rp in cfg.repo_protected_paths:
+                if unwrap.is_under(cand, rp):
+                    return "deny", f"Blocked: `{tool_name}` targets repo-protected path ({rp})."
+
+        for cand in cands:
+            base = unwrap.basename_lower(cand)
+            if base in STEERING_BASENAMES:
+                verdict = _pick_stricter(
+                    verdict,
+                    (
+                        "ask",
+                        f"Editing `{base}` modifies agent instructions or MCP configuration and needs a person's yes in this conversation.",
+                    ),
+                )
+                continue
+
+            cleaned = unwrap._expand_home_vars(unwrap._strip_flag_prefix(raw_target))
+            fs_target = unwrap.to_windows(cleaned)
+            if not unwrap.absolute(fs_target) and cwd:
+                fs_target = os.path.join(unwrap.to_windows(cwd), fs_target)
+            try:
+                real_target = os.path.realpath(fs_target)
+            except Exception:
+                real_target = fs_target
+            target_repo_root = unwrap.norm_path(unwrap.find_repo_root(os.path.dirname(real_target)))
+            eff_root = target_repo_root or unwrap.norm_path(cfg.repo_root or cwd)
+
+            in_repo_claude = bool(eff_root and unwrap.is_under(cand, eff_root + "/.claude"))
+            in_repo_workflows = bool(eff_root and unwrap.is_under(cand, eff_root + "/.github/workflows"))
+            if not target_repo_root and "/.claude/worktrees/" not in (cand + "/"):
+                if re.search(r"/(?:\.claude|\.github/workflows)(?:/|$)", cand):
+                    in_repo_claude = True
+            if in_repo_claude or in_repo_workflows:
+                area = ".github/workflows/" if in_repo_workflows else ".claude/"
+                verdict = _pick_stricter(
+                    verdict,
+                    (
+                        "ask",
+                        f"Editing `{area}` modifies repository harness or workflow configuration and needs a person's yes in this conversation.",
+                    ),
+                )
+
+    return verdict
+
 
 def decide(event, branch_of=current_branch, config=None):
     tool = event.get("tool_name") or ""
     tool_input = event.get("tool_input") or {}
-    if tool.startswith("mcp__"):
-        return mcp_decision(tool, tool_input)
-    if tool in ("Bash", "PowerShell"):
-        return shell_decision(
+    cwd = event.get("cwd") or os.getcwd()
+    cfg = config if config is not None else unwrap.load_guard_config(cwd)
+
+    if cfg.config_error:
+        return "deny", f"Blocked (fail-closed): {cfg.config_error}"
+
+    target_paths = extract_tool_target_paths(tool, tool_input)
+    nap_decision, nap_reason = unwrap.check_no_access_paths(target_paths, cwd, cfg)
+    if nap_decision:
+        return nap_decision, nap_reason
+
+    if cfg.lane_check_enabled:
+        if not cfg.allowed_lanes:
+            return (
+                "deny",
+                "Blocked (lane isolation): default ~/.claude profile has allowedLanes=[]. "
+                "Launch Claude inside a project repo via Invoke-ClaudeLane.ps1 (cc).",
+            )
+        eff_lane, conflict = unwrap.resolve_effective_lane(cwd, target_paths, cfg)
+        if conflict:
+            return "deny", f"Blocked (lane isolation): {conflict}"
+        if not eff_lane or eff_lane not in cfg.allowed_lanes:
+            return (
+                "deny",
+                f"Blocked (lane isolation): effective lane '{eff_lane or 'unmapped'}' is not permitted "
+                f"under active CLAUDE_CONFIG_DIR (allowedLanes={cfg.allowed_lanes}). Launch via cc.",
+            )
+
+    decision, reason = None, ""
+    if tool in ("Read", "Glob", "Grep", "LS"):
+        decision, reason = None, ""
+    elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        decision, reason = file_edit_decision(tool, tool_input, cwd, cfg)
+    elif tool.startswith("mcp__"):
+        decision, reason = mcp_decision(tool, tool_input)
+    elif tool in ("Bash", "PowerShell"):
+        decision, reason = shell_decision(
             str(tool_input.get("command") or ""),
-            event.get("cwd") or os.getcwd(),
+            cwd,
             branch_of=branch_of,
-            config=config,
+            config=cfg,
         )
-    return None, ""
+
+    perm_mode = str(event.get("permission_mode") or "").strip()
+    if decision == "ask" and perm_mode not in ("default", "plan", ""):
+        decision = "deny"
+        reason = f"Blocked (non-interactive permission_mode='{perm_mode}'): {reason}"
+
+    return decision, reason
+
+
+def _emit_decision(decision, reason):
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
+    )
+
+
+def _should_fail_closed():
+    if os.environ.get("STEWARDS_FAIL_CLOSED") == "1":
+        return True
+    try:
+        guard_json = os.path.join(unwrap.default_config_dir(), "guard.json")
+        return os.path.isfile(guard_json)
+    except Exception:
+        return True
 
 
 def main():
+    if sys.version_info < (3, 9):
+        _emit_decision(
+            "deny",
+            f"Blocked (fail-closed): Python {sys.version_info[0]}.{sys.version_info[1]} is below required 3.9.",
+        )
+        return 0
     try:
         event = json.load(sys.stdin)
+        if not isinstance(event, dict):
+            raise ValueError("PreToolUse payload must be a JSON object")
         decision, reason = decide(event)
-    except Exception:
+    except Exception as exc:
+        if _should_fail_closed():
+            _emit_decision(
+                "deny",
+                f"Blocked (fail-closed): PreToolUse guard encountered an error ({type(exc).__name__}).",
+            )
         return 0
     if decision:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                 "permissionDecision": decision,
-                                                 "permissionDecisionReason": reason}}))
+        _emit_decision(decision, reason)
     return 0
 
 
