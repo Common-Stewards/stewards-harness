@@ -3032,6 +3032,12 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
             right_clean = rv.lstrip("/\\")
             return f"{left_clean}/{right_clean}", True
         return None, bool(lp or rp)
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        rv, rp = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
+        if rv and rp:
+            parent_dir = os.path.dirname(rv.rstrip("/\\"))
+            return (parent_dir or rv), True
+        return None, rp
     if isinstance(node, ast.Call):
         cname = _ast_dotted_name(node.func, aliases=aliases)
         if cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath"):
@@ -3059,8 +3065,26 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
         if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
             av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
             return av, False
-        if isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve"):
-            return _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
+        if isinstance(node.func, ast.Attribute):
+            if node.func.attr in ("expanduser", "resolve"):
+                return _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
+            if node.func.attr == "joinpath":
+                rv, rp = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
+                if rv is None:
+                    return None, True
+                parts = [rv.rstrip("/\\")]
+                for a in node.args:
+                    av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
+                    if av is None:
+                        return None, True
+                    parts.append(av.strip("/\\"))
+                return "/".join(parts), True
+            if node.func.attr == "with_name" and node.args:
+                rv, rp = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
+                av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
+                if rv and av and rp:
+                    pdir = os.path.dirname(rv.rstrip("/\\"))
+                    return (f"{pdir}/{av}" if pdir else av), True
     return None, False
 
 
