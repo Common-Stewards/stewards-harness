@@ -2018,24 +2018,25 @@ def classify_repo_steering_path(raw_target, cwd, cfg):
             rel = cand[len(eff_root_norm) :].lstrip("/")
             tier, area = _classify_rel_steering(rel)
         if not tier:
-            base = basename_lower(cand)
+            # Strip any enclosing `.claude/worktrees/<name>/` prefix so normal files inside a
+            # worktree don't match `.claude/`, while `<worktree>/.claude/harness.md` still matches.
+            tail = re.sub(r"^.*/\.claude/worktrees/[^/]+/", "/", cand) if "/.claude/worktrees/" in (cand + "/") else cand
+            base = basename_lower(tail)
             if base == ".mcp.json":
                 tier, area = "always_ask", ".mcp.json"
-            elif re.search(r"/\.github/workflows(?:/|$)", cand):
+            elif re.search(r"(?:^|/)\.github/workflows(?:/|$)", tail):
                 tier, area = "always_ask", ".github/workflows/"
-            elif "/.claude/worktrees/" not in (cand + "/"):
-                m_exec = re.search(r"/(\.claude/(?:settings[^/]*\.json|hooks(?:/|$)|harness\.md|guard-paths\.json))", cand)
+            else:
+                m_exec = re.search(r"(?:^|/)(\.claude/(?:settings[^/]*\.json|hooks(?:/|$)|harness\.md|guard-paths\.json))", tail)
                 if m_exec:
                     matched = m_exec.group(1)
                     tier, area = "always_ask", ".claude/hooks/" if matched.startswith(".claude/hooks") else matched
                 elif base in _PROSE_STEERING_BASENAMES:
                     tier, area = "branch_prose", base
                 else:
-                    m_prose = re.search(r"/(\.claude/(?:skills|agents|commands)/)", cand)
+                    m_prose = re.search(r"(?:^|/)(\.claude/(?:skills|agents|commands)/)", tail)
                     if m_prose:
                         tier, area = "branch_prose", m_prose.group(1)
-            elif base in _PROSE_STEERING_BASENAMES:
-                tier, area = "branch_prose", base
         if tier == "always_ask":
             return "always_ask", area, eff_root_fs
         if tier == "branch_prose" and not best_tier:
@@ -2114,16 +2115,23 @@ def _match_protected_target(raw_target, cwd, config):
     """Return (kind, label, volume_obj_or_None) if raw_target hits a protected area.
 
     kind is one of: 'system', 'volume', 'machine_path', 'repo_path', or ''.
+    Strict credential, home, or POSIX system hits take precedence over Windows move-ask system hits across symlink candidates.
     """
     if not raw_target or raw_target.startswith("-"):
         return "", "", None
     cands = norm_real_paths(raw_target, cwd=cwd)
     if not cands:
         return "", "", None
+    move_ask_sys = ""
     for cand in cands:
         sys_hit = _matches_always_protected(raw_target, cand)
         if sys_hit:
-            return "system", sys_hit, None
+            if not _is_move_ask_system_target(sys_hit):
+                return "system", sys_hit, None
+            if not move_ask_sys:
+                move_ask_sys = sys_hit
+    if move_ask_sys:
+        return "system", move_ask_sys, None
     for vol in config.protected_volumes:
         if any(is_under(cand, vol.root) for cand in cands):
             return "volume", f"protected volume '{vol.label}' ({vol.root})", vol
@@ -2261,7 +2269,7 @@ def _check_delete_targets(targets, head, folder, config, raw_for_override):
 
 
 def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
-    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs; allow on protected volumes/paths."""
+    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or repo execution/policy files; allow on protected volumes/paths."""
     pending_ask = (None, "")
     for src in sources:
         kind, label, _ = _match_protected_target(src, folder, config)
@@ -2274,6 +2282,12 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
                     )
             else:
                 return "deny", f"Blocked: `{head}` moves/renames from {label}."
+        tier, area, _ = classify_repo_steering_path(src, folder, config)
+        if tier == "always_ask" and not pending_ask[0]:
+            pending_ask = (
+                "ask",
+                f"`{head}` moves/renames repository execution, hook, or policy file `{area}` and needs a person's yes.",
+            )
     if dest:
         kind, label, _ = _match_protected_target(dest, folder, config)
         if kind == "system":
@@ -2285,6 +2299,12 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
                     )
             else:
                 return "deny", f"Blocked: `{head}` destination targets {label}."
+        tier, area, _ = classify_repo_steering_path(dest, folder, config)
+        if tier == "always_ask" and not pending_ask[0]:
+            pending_ask = (
+                "ask",
+                f"`{head}` replaces repository execution, hook, or policy file `{area}` and needs a person's yes.",
+            )
     return pending_ask
 
 
@@ -2584,6 +2604,14 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
     fs_move_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?\s*\(|\bFileUtils\.mv\b)"
     )
+    fs_del_call_re = re.compile(
+        r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink|\brmdir|"
+        r"\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)|"
+        r"\brimraf|\bFileUtils\.rm_rf|\bremove_tree)\s*\(((?:[^()]|\([^()]*\))*)\)"
+    )
+    fs_move_call_re = re.compile(
+        r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\(((?:[^()]|\([^()]*\))*)\)"
+    )
     write_target_exprs = [
         (re.compile(r"\bopen\s*\(((?:[^()]|\([^()]*\))*),\s*['\"][wax+]"), False),
         (re.compile(r"\bPath\s*\(((?:[^()]|\([^()]*\))*)\)\s*\.\s*write_(?:text|bytes)\s*\("), False),
@@ -2611,19 +2639,34 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
                             "ask",
                             f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
                         )
+                    tier, area, _ = classify_repo_steering_path(lit, cwd, config)
+                    if tier == "always_ask" and not pending_ask[0]:
+                        pending_ask = (
+                            "ask",
+                            f"Inline `{lang}` write modifies repository execution, hook, or policy file `{area}` and needs a person's yes.",
+                        )
         has_del = bool(fs_del_re.search(code))
         has_move = bool(fs_move_re.search(code))
         if not has_del and not has_move:
             continue
-        lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
+        all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         if has_del:
-            verdict = _check_delete_targets(lits, lang, cwd, config, raw_original_command)
+            del_lits = []
+            for dm in fs_del_call_re.finditer(code):
+                del_lits.extend(a or b for a, b in lit_re.findall(dm.group(1)) if (a or b))
+            # If the delete call uses a variable (no inline literals in its parens), inspect all snippet literals conservatively.
+            check_del = del_lits if del_lits else all_lits
+            verdict = _check_delete_targets(check_del, lang, cwd, config, raw_original_command)
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:
                 pending_ask = verdict
         if has_move:
-            verdict = _check_move_pair(lits, "", f"inline `{lang}`", cwd, config, raw_original_command)
+            move_lits = []
+            for mm in fs_move_call_re.finditer(code):
+                move_lits.extend(a or b for a, b in lit_re.findall(mm.group(1)) if (a or b))
+            check_mv = move_lits if move_lits else all_lits
+            verdict = _check_move_pair(check_mv, "", f"inline `{lang}`", cwd, config, raw_original_command)
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:

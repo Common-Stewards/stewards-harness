@@ -247,7 +247,7 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
 
     def test_shell_writes_to_execution_policy_files_ask_and_cred_dirs_deny(self):
-        """Shell writes into repo execution/policy surfaces prompt (`ask`), while credential dirs deny."""
+        """Shell writes, moves, and inline interpreter writes into repo execution/policy surfaces prompt (`ask`), while credential dirs deny."""
         for ask_cmd in (
             "echo x > .claude/harness.md",
             "echo '{}' > .claude/settings.json",
@@ -256,14 +256,35 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             "echo '{}' > .mcp.json",
             "Set-Content -Path .claude/guard-paths.json -Value '{}'",
             "cp tmp.json .claude/hooks/hook.json",
+            # Move replacement and inline Python/Node writes to execution/policy surfaces
+            "mv tmp.md .claude/harness.md",
+            "Move-Item evil.yml .github/workflows/check.yml",
+            "mv .claude/harness.md backup.md",
+            "mv tmp.md C:/primary/.claude/worktrees/feat/.claude/harness.md",
+            "python -c \"open('.claude/harness.md', 'w').write('x')\"",
+            "node -e \"require('fs').writeFileSync('.github/workflows/check.yml', 'x')\"",
+            # Mixed safe local delete + Windows system move returns ask (not false deny)
+            "python -c \"import os, shutil; os.remove('tmp.txt'); shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
         ):
             self.assertEqual(run_shell(ask_cmd)[0], "ask", ask_cmd)
+
+        # Synthetic worktree source file does not false-positive as `.claude/`
+        self.assertIsNone(run_shell("echo x > C:/primary/.claude/worktrees/feat/src/app.py")[0])
 
         for deny_cmd in (
             'echo "{}" > ~/.claude/guard.json',
             'cp a.json ~/.gemini/config/settings.json',
         ):
             self.assertEqual(run_shell(deny_cmd)[0], "deny", deny_cmd)
+
+        # Symlink precedence: if candidate list has Windows system alias + credential realpath, credential deny wins
+        orig_norm_real = unwrap.norm_real_paths
+        ssh_key = unwrap.norm_path(str(Path.home() / ".ssh" / "id_ed25519"))
+        unwrap.norm_real_paths = lambda p, cwd="": ["c:/windows/link.txt", ssh_key] if "link.txt" in p else orig_norm_real(p, cwd=cwd)
+        try:
+            self.assertEqual(run_shell('mv "C:/Windows/link.txt" "C:/tmp/out.txt"')[0], "deny")
+        finally:
+            unwrap.norm_real_paths = orig_norm_real
 
     def test_a4_repo_override_token(self):
         """A4: repo guard-paths.json honors configured overrideToken when present."""
