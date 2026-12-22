@@ -856,9 +856,33 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "node -e \"api.promises.open('~/.ssh/config', 'w')\"",
         ):
             self.assertIsNone(run_shell(safe)[0], safe)
-        # cd before inline python updates snippet cwd for credential/steering writes
+        # cd before inline python (-c, -Ic, heredoc) updates snippet cwd for credential/steering writes
+        for cd_cmd in (
+            "cd ~/.ssh && python -c \"open('config', 'w').write('x')\"",
+            "cd ~/.ssh && python -Ic \"open('config', 'w').write('x')\"",
+            "cd ~/.ssh && python - <<'EOF'\nopen('config', 'w').write('x')\nEOF",
+        ):
+            self.assertEqual(run_shell(cd_cmd)[0], "deny", cd_cmd)
+        # Branch/function-scoped alias import must not suppress outer os.remove detection
         self.assertEqual(
-            run_shell("cd ~/.ssh && python -c \"open('config', 'w').write('x')\"")[0],
+            run_shell("python -c \"import os\nif False:\n import math as os\nos.remove('~/.ssh/config')\"")[0],
+            "deny",
+        )
+        self.assertEqual(
+            run_shell("python -c \"import os\ndef f():\n import math as os\nos.remove('~/.ssh/config')\"")[0],
+            "deny",
+        )
+        # Nested allowed lane inside disallowed parent must allow recursive search
+        nested_cfg = unwrap.GuardConfig(
+            lane_check_enabled=True,
+            allowed_lanes=["org-a"],
+            lane_roots={"c:/work": "org-b", "c:/work/allowed-sub": "org-a"},
+        )
+        self.assertIsNone(
+            unwrap.check_search_roots_lane_isolation(["C:/work/allowed-sub"], "C:/work/allowed-sub", nested_cfg)[0]
+        )
+        self.assertEqual(
+            unwrap.check_search_roots_lane_isolation(["C:/work"], "C:/work", nested_cfg)[0],
             "deny",
         )
         # Regex fallback for malformed Python Path(...).open must not raise UnboundLocalError

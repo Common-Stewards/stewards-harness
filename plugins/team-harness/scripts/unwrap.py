@@ -3216,7 +3216,8 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
                 av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
                 if rv and av and rp:
                     pdir = os.path.dirname(rv.rstrip("/\\"))
-                    return (f"{pdir}/{av}" if pdir else av), True
+                    cand = f"{pdir}/{av}" if pdir else av
+                    return (cand if len(cand) <= 4096 else None), True
     return None, False
 
 
@@ -3300,6 +3301,19 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 merged[k] = envs[0][k]
         return merged
 
+    def _merge_aliases(pre_a, branch_as):
+        merged = dict(pre_a)
+        all_keys = set()
+        for ba in branch_as:
+            all_keys.update(ba.keys())
+        for k in all_keys:
+            vals = [ba[k] for ba in branch_as if k in ba]
+            if vals and len(vals) == len(branch_as) and all(v == vals[0] for v in vals):
+                merged[k] = vals[0]
+            elif k not in merged and vals:
+                merged[k] = vals[0]
+        return merged
+
     def _visit(node):
         if verdict[0] == "deny":
             return
@@ -3364,57 +3378,82 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         if isinstance(node, (ast.For, ast.AsyncFor)):
             _visit(node.iter)
             pre_env = dict(env)
+            pre_al = dict(aliases)
             _invalidate_targets(node.target)
             _invalidate_assigned_in(node.body)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)
+            body_al = dict(aliases)
             env.clear()
             env.update(_merge_env_set([pre_env, body_env]))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, [pre_al, body_al]))
             for stmt in node.orelse:
                 _visit(stmt)
             else_env = dict(env)
+            else_al = dict(aliases)
             env.clear()
             env.update(_merge_env_set([pre_env, body_env, else_env]))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, [pre_al, body_al, else_al]))
             return
         if isinstance(node, ast.While):
             pre_env = dict(env)
+            pre_al = dict(aliases)
             _invalidate_assigned_in(node.body)
             _visit(node.test)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)
+            body_al = dict(aliases)
             env.clear()
             env.update(_merge_env_set([pre_env, body_env]))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, [pre_al, body_al]))
             for stmt in node.orelse:
                 _visit(stmt)
             else_env = dict(env)
+            else_al = dict(aliases)
             env.clear()
             env.update(_merge_env_set([pre_env, body_env, else_env]))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, [pre_al, body_al, else_al]))
             return
         if isinstance(node, ast.Try):
             pre_env = dict(env)
+            pre_al = dict(aliases)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)
+            body_al = dict(aliases)
             branch_envs = [pre_env, body_env]
+            branch_als = [pre_al, body_al]
             for h in node.handlers:
                 env.clear()
                 env.update(pre_env)
+                aliases.clear()
+                aliases.update(pre_al)
                 _invalidate_assigned_in(node.body)
                 if h.name:
                     env.pop(h.name, None)
                 for stmt in h.body:
                     _visit(stmt)
                 branch_envs.append(dict(env))
+                branch_als.append(dict(aliases))
             if node.orelse:
                 env.clear()
                 env.update(body_env)
+                aliases.clear()
+                aliases.update(body_al)
                 for stmt in node.orelse:
                     _visit(stmt)
                 branch_envs.append(dict(env))
+                branch_als.append(dict(aliases))
             env.clear()
             env.update(_merge_env_set(branch_envs))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, branch_als))
             for stmt in node.finalbody:
                 _visit(stmt)
             return
@@ -3442,6 +3481,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             saved_env = dict(env)
+            saved_al = dict(aliases)
             # Clear outer env so deferred references to mutable globals fall back conservatively to all literals,
             # while local assignments inside the body still resolve cleanly and never leak back out.
             env.clear()
@@ -3451,20 +3491,29 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                     break
             env.clear()
             env.update(saved_env)
+            aliases.clear()
+            aliases.update(saved_al)
             return
         if isinstance(node, ast.If):
             _visit(node.test)
             pre_env = dict(env)
+            pre_al = dict(aliases)
             for stmt in node.body:
                 _visit(stmt)
             body_env = dict(env)
+            body_al = dict(aliases)
             env.clear()
             env.update(pre_env)
+            aliases.clear()
+            aliases.update(pre_al)
             for stmt in node.orelse:
                 _visit(stmt)
             else_env = dict(env)
+            else_al = dict(aliases)
             env.clear()
             env.update(_merge_env_set([body_env, else_env]))
+            aliases.clear()
+            aliases.update(_merge_aliases(pre_al, [body_al, else_al]))
             return
         if isinstance(node, ast.ExceptHandler) and node.name:
             env.pop(node.name, None)
@@ -3577,11 +3626,16 @@ def _resolve_snippet_cwds(all_cmds, snippets, cwd):
     default_cwd = cwd or ""
     if not all_cmds:
         return [default_cwd for _ in snippets]
-    # Walk all_cmds in execution order tracking `cd`/`pushd`/`Set-Location`, matching inline interpreter segments
+    # Walk all_cmds in execution order tracking `cd`/`pushd`/`Set-Location`, delegating snippet extraction
+    # to `extract_wrapped_commands` so `-c`, `-Ic`, heredocs, and wrapper shells all match identically.
     found = []
     for cmd in all_cmds:
+        stripped_cmd, heredoc_entries = extract_heredocs(cmd)
+        hd_by_line = {}
+        for hdr, body in heredoc_entries:
+            hd_by_line.setdefault(hdr.strip(), []).append(body)
         folder = to_windows(default_cwd) if default_cwd else ""
-        for seg, _ in iter_expanded_segments(cmd):
+        for seg, _ in iter_expanded_segments(stripped_cmd):
             tokens = strip_command_prefixes(tokenize_cmd(seg))
             if not tokens:
                 continue
@@ -3592,24 +3646,23 @@ def _resolve_snippet_cwds(all_cmds, snippets, cwd):
                     win_tgt = to_windows(tgt)
                     folder = win_tgt if (absolute(win_tgt) or not folder) else os.path.join(folder, win_tgt)
                 continue
-            seg_code = None
-            if _is_python_bin(head):
-                for idx in range(1, len(tokens) - 1):
-                    if tokens[idx] == "-c":
-                        seg_code = ("python", tokens[idx + 1])
+            matching_bodies = []
+            for hdr_line, bodies in list(hd_by_line.items()):
+                if seg.strip() in hdr_line or hdr_line in seg.strip():
+                    if _find_unquoted_heredoc(seg):
+                        matching_bodies.extend(bodies)
+                        hd_by_line.pop(hdr_line, None)
                         break
-            elif head in NODE_BINS:
-                for idx in range(1, len(tokens) - 1):
-                    if tokens[idx] in ("-e", "--eval", "-p", "--print"):
-                        seg_code = ("node", tokens[idx + 1])
-                        break
-            elif head in SCRIPT_BINS:
-                for idx in range(1, len(tokens) - 1):
-                    if tokens[idx] in ("-e", "-E"):
-                        seg_code = (head, tokens[idx + 1])
-                        break
-            if seg_code is not None:
-                found.append((seg_code, folder or default_cwd))
+            for body in matching_bodies:
+                if _is_python_bin(head):
+                    found.append((("python", body), folder or default_cwd))
+                elif head in NODE_BINS:
+                    found.append((("node", body), folder or default_cwd))
+                elif head in SCRIPT_BINS:
+                    found.append(((head, body), folder or default_cwd))
+            _, seg_snips, _ = extract_wrapped_commands(seg)
+            for pair in seg_snips:
+                found.append((pair, folder or default_cwd))
     result = []
     used = [False] * len(found)
     for pair in snippets:
@@ -4258,7 +4311,7 @@ def check_search_roots_lane_isolation(search_roots, cwd, config):
                 )
             # Check if search root is an ancestor of any disallowed lane root
             for prefix, lane in config.lane_roots.items():
-                if lane not in config.allowed_lanes and _is_ancestor_of_pattern(cand, prefix):
+                if lane not in config.allowed_lanes and is_under(prefix, cand):
                     return (
                         "deny",
                         f"Blocked (lane isolation): recursive search root '{sroot}' spans disallowed lane '{lane}' ({prefix}). "
