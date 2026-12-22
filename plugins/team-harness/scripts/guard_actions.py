@@ -227,16 +227,17 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
         if head not in ("git", "git.exe"):
             continue
 
-        # Parse global git options before subcommand (-C, -c alias.<x>=..., --git-dir, etc.)
-        where = folder
+        # Parse global git options before subcommand (-C, --git-dir, --work-tree, GIT_DIR=, -c alias.<x>=...)
+        where, _, _ = unwrap.resolve_git_Invocation_dirs(raw, w, folder)
         aliases = {}
         i = 1
         while i < len(w) and w[i].startswith("-"):
             opt = w[i]
             if opt == "-C" and i + 1 < len(w):
-                target = to_windows(w[i + 1])
-                where = target if absolute(target) else os.path.join(folder, target)
                 i += 2
+                continue
+            if opt.startswith("-C") and len(opt) > 2:
+                i += 1
                 continue
             if opt == "-c" and i + 1 < len(w):
                 kv = w[i + 1]
@@ -252,22 +253,11 @@ def pushes_to_default(command, cwd, branch_of=current_branch, config=None):
                     aliases[aname.strip()] = aval.strip()
                 i += 1
                 continue
-            if opt in ("--git-dir", "--work-tree") and i + 1 < len(w):
-                g_tgt = to_windows(w[i + 1])
-                if opt == "--git-dir" and unwrap.basename_lower(g_tgt) == ".git":
-                    g_tgt = os.path.dirname(g_tgt) or g_tgt
-                where = g_tgt if absolute(g_tgt) else os.path.join(folder, g_tgt)
+            if opt in ("--git-dir", "--work-tree", "--namespace", "--super-prefix") and i + 1 < len(w):
                 i += 2
                 continue
             if opt.startswith(("--git-dir=", "--work-tree=")):
-                g_tgt = to_windows(opt.split("=", 1)[1])
-                if opt.startswith("--git-dir=") and unwrap.basename_lower(g_tgt) == ".git":
-                    g_tgt = os.path.dirname(g_tgt) or g_tgt
-                where = g_tgt if absolute(g_tgt) else os.path.join(folder, g_tgt)
                 i += 1
-                continue
-            if opt in ("--namespace", "--super-prefix") and i + 1 < len(w):
-                i += 2
                 continue
             i += 1
         if i >= len(w):
@@ -655,17 +645,8 @@ STEERING_BASENAMES = {"claude.md", "agents.md", "gemini.md", ".mcp.json"}
 
 
 def _non_wildcard_prefix(glob_str):
-    """Extract leading non-wildcard directory segments from a glob string (e.g. 'src/**/*.ts' -> 'src')."""
-    if not isinstance(glob_str, str) or not glob_str.strip():
-        return ""
-    p_clean = glob_str.strip().replace("\\", "/")
-    parts = []
-    for part in p_clean.split("/"):
-        if any(ch in part for ch in "*?["):
-            break
-        if part:
-            parts.append(part)
-    return "/".join(parts)
+    """Delegate to `unwrap.non_wildcard_dir_prefix` (only narrows when a single positive glob targets a subdirectory)."""
+    return unwrap.non_wildcard_dir_prefix(glob_str)
 
 
 def extract_tool_search_roots(tool_name, tool_input, cwd):

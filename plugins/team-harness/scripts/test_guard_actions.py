@@ -434,18 +434,34 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 )[0]
             )
 
-            # Parent-folder recursive searches above a restricted path must be denied (unless narrowed to an allowed subdir)
+            # Parent-folder recursive searches above a restricted path must be denied (including bare filenames, negations, braces, multi-globs, and trailing *)
             for tool, inp in [
                 ("Grep", {"path": str(td), "pattern": "secret"}),
                 ("Grep", {"path": str(td), "glob": "restricted-org/**", "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "!node_modules/**", "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "package.json", "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "{restricted-org,allowed-work}/**", "pattern": "secret"}),
+                ("Grep", {"path": str(td), "glob": "allowed-work/** restricted-org/**", "pattern": "secret"}),
                 ("Glob", {"path": str(td), "pattern": "**/*.md"}),
                 ("Glob", {"path": str(td), "pattern": "restrict*/**"}),
+                ("Glob", {"path": str(td), "pattern": "{restricted-org,allowed-work}/**"}),
                 ("Bash", {"command": f'grep -r secret "{td}"'}),
+                ("Bash", {"command": f'grep -r secret "{td}"/*'}),
+                ("Bash", {"command": f'cd "{td}" && grep -rn secret *'}),
                 ("Bash", {"command": f'rg secret "{td}"'}),
-                ("Bash", {"command": f'find "{td}" -name "*.md"'}),
+                ("Bash", {"command": f'rg -g package.json secret "{td}"'}),
+                ("Bash", {"command": f'find "{td}"/* -name "*.md"'}),
+                ("PowerShell", {"command": f'Get-ChildItem "{td}\\*" -Recurse'}),
             ]:
                 dec_anc, _ = guard.decide({"tool_name": tool, "tool_input": inp, "cwd": str(work)}, config=cfg)
                 self.assertEqual(dec_anc, "deny", f"ancestor search {tool} {inp}")
+
+            # Non-recursive `ls -ltr` and `Get-ChildItem -Directory` on parent folder must not false-deny
+            for non_rec_cmd in (f'ls -ltr "{td}"', f'Get-ChildItem "{td}" -Directory'):
+                self.assertIsNone(
+                    guard.decide({"tool_name": "Bash", "tool_input": {"command": non_rec_cmd}, "cwd": str(work)}, config=cfg)[0],
+                    non_rec_cmd,
+                )
 
             # Narrowed glob under parent folder targeting an allowed sibling directory passes
             self.assertIsNone(
@@ -554,6 +570,42 @@ class UnifiedGuards061Tests(unittest.TestCase):
                 "ask",
             )
 
+        # Combined git options (-C + --git-dir + --work-tree + GIT_DIR) still detect pushes to main on the target repo
+        def branch_for(p):
+            return "main" if "target-repo" in p.replace("\\", "/") else "feat/other"
+
+        for git_cmd in (
+            'git -C C:/target-repo --git-dir=.git push',
+            'git -C C:/target-repo --work-tree=. push',
+            'git --git-dir=C:/target-repo/.git --work-tree=C:/other push',
+            'GIT_DIR=C:/target-repo/.git git push',
+        ):
+            self.assertEqual(
+                guard.shell_decision(git_cmd, "C:/other", branch_of=branch_for, config=unwrap.GuardConfig())[0],
+                "ask",
+                git_cmd,
+            )
+
+        # Custom CLAUDE_CONFIG_DIR outside ~/.claude* protects guard.json against shell >, rm, and $CLAUDE_CONFIG_DIR
+        with tempfile.TemporaryDirectory() as custom_cc:
+            prev_cc = os.environ.get("CLAUDE_CONFIG_DIR")
+            os.environ["CLAUDE_CONFIG_DIR"] = custom_cc
+            try:
+                for cc_cmd in (
+                    f'rm -f "{custom_cc}/guard.json"',
+                    f'echo "{{}}" > "{custom_cc}/guard.json"',
+                    'echo "{}" >| "$CLAUDE_CONFIG_DIR/guard.json"',
+                ):
+                    self.assertEqual(
+                        guard.shell_decision(cc_cmd, "C:/repo", config=unwrap.GuardConfig())[0],
+                        "deny",
+                        cc_cmd,
+                    )
+            finally:
+                if prev_cc is None:
+                    os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                else:
+                    os.environ["CLAUDE_CONFIG_DIR"] = prev_cc
         # Active CLAUDE_CONFIG_DIR plans/** and projects/*/memory/** stay writable, while guard.json and other profiles stay denied
         prev_cdir = os.environ.get("CLAUDE_CONFIG_DIR")
         active_profile = os.path.join(os.path.expanduser("~"), ".claude-org-a")
