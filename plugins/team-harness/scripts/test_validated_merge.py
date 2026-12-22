@@ -160,7 +160,11 @@ class ValidatedMergeTests(unittest.TestCase):
         return result, calls
 
     def test_happy_path_unstable_merges_and_posts_comment(self):
-        res, calls = self._run_with_mocks(["9", "--repo", "example-org/example-repo", "--author", "antigravity"])
+        canary = "CANARY_UNTRUSTED_SUMMARY_TEXT_DO_NOT_POST"
+        res, calls = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--author", "antigravity"],
+            validator_verdict={"sha": HEAD_SHA, "verdict": "READY", "blockers": [], "summary": f"OK {canary}"},
+        )
         self.assertEqual(res["exit_code"], 0)
         self.assertEqual(res["status"], "MERGED")
         self.assertTrue(res["merged"])
@@ -174,6 +178,10 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertNotIn("--admin", merge_calls[0]["cmd"])
         self.assertNotIn("--delete-branch", merge_calls[0]["cmd"])
         self.assertTrue(merge_calls[0]["cwd"])
+        # Public PR receipt comment must never echo untrusted validator free text
+        cmt_calls = [c for c in calls if c["cmd"][:3] == ["gh", "pr", "comment"]]
+        self.assertEqual(len(cmt_calls), 1)
+        self.assertNotIn(canary, " ".join(cmt_calls[0]["cmd"]))
 
     def test_multi_account_routing_env_sanitization_and_mismatch(self):
         res, calls = self._run_with_mocks(

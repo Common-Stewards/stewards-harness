@@ -1015,7 +1015,6 @@ def run_gatekeeper(args):
             f"- **Independent validator:** `{validator_name}` (`READY`, 0 blockers)\n"
             f"- **Required CI (`gh pr checks --required`):** PASS\n"
             f"- **Owner-gated paths:** {owner_note}\n"
-            f"- **Validator summary:** {verdict_obj['summary']}\n"
         )
         cmt_proc = _run_cmd(
             ["gh", "pr", "comment", str(pr_num), "--repo", repo, "--body", comment_body],
