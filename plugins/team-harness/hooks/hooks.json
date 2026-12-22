@@ -1,5 +1,5 @@
 {
-  "description": "Team harness guard: SessionStart checks Python and guard.json (fail-open); PreToolUse holds connector actions that reach people or can't be undone, deletes on protected volumes/paths, pushes to the default branch, production commands, gh auth switch, and wrapped forms for a person's yes while refusing ad-platform writes and destructive/move ops on always-protected system or credential roots.",
+  "description": "Team harness guard: SessionStart checks Python and guard.json (fail-open); PreToolUse holds connector actions that reach people or can't be undone, deletes on protected volumes/paths, moves touching Windows drive/system dirs, pushes to the default branch, production commands, gh auth switch, and wrapped forms for a person's yes while refusing ad-platform writes, deletes on always-protected system/credential roots, and moves on credential, home, or POSIX roots.",
   "hooks": {
     "SessionStart": [
       {

@@ -38,7 +38,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
    }
    ```
 
-3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels, protected paths, and shared checkouts. Moves and renames on protected volumes and paths are allowed in any direction; deletes prompt for explicit approval (`ask`), while always-protected system and credential roots stay hard-denied (`deny`). (`allowMoveInto` is deprecated and redundant, though still parsed so existing configs keep loading.)
+3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels, protected paths, and shared checkouts. Moves and renames on protected volumes and paths are allowed in any direction; deletes prompt for explicit approval (`ask`). Moves touching Windows drive roots (`C:\`), `C:/Windows`, or `Program Files` prompt (`ask`), while deletes on always-protected system roots and all moves/deletes on credential, home, or POSIX roots stay hard-denied (`deny`). (`allowMoveInto` is deprecated and redundant, though still parsed so existing configs keep loading.)
 4. For optional repo-owned protected paths with an explicit override token, add `.claude/guard-paths.json`:
 
    ```json

@@ -1717,7 +1717,7 @@ def _matches_always_protected(raw_target, target_norm):
     raw_clean = raw_target.strip().strip('"').strip("'").replace("\\", "/")
     if raw_clean in ("/", "/*", "~", "~/", "~/*", "$HOME", "${HOME}", "%USERPROFILE%", "$env:USERPROFILE"):
         return "filesystem or home root"
-    if re.fullmatch(r"[A-Za-z]:/?\*?", raw_clean):
+    if re.fullmatch(r"[A-Za-z]:/*\*?", raw_clean):
         return f"drive root ({raw_clean})"
     if re.fullmatch(r"/[a-z](?:/\*?)?", raw_clean, re.I):
         return f"drive root ({raw_clean})"
@@ -1737,6 +1737,11 @@ def _matches_always_protected(raw_target, target_norm):
     return ""
 
 
+def _is_move_ask_system_target(label):
+    """True for Windows drive roots and Windows/Program Files dirs, where moves prompt (`ask`) instead of hard-denying."""
+    return label == "Windows system directory" or label.startswith("drive root (")
+
+
 def _match_protected_target(raw_target, cwd, config):
     """Return (kind, label, volume_obj_or_None) if raw_target hits a protected area.
 
@@ -1752,6 +1757,8 @@ def _match_protected_target(raw_target, cwd, config):
         else ""
     )
     sys_hit = _matches_always_protected(raw_target, target_norm)
+    if not sys_hit and alt_win_norm:
+        sys_hit = _matches_always_protected(raw_target, alt_win_norm)
     if sys_hit:
         return "system", sys_hit, None
     for vol in config.protected_volumes:
@@ -1891,16 +1898,31 @@ def _check_delete_targets(targets, head, folder, config, raw_for_override):
 
 
 def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
-    """Deny moves/renames touching always-protected system/credential roots; allow on protected volumes/paths."""
+    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs; allow on protected volumes/paths."""
+    pending_ask = (None, "")
     for src in sources:
         kind, label, _ = _match_protected_target(src, folder, config)
         if kind == "system":
-            return "deny", f"Blocked: `{head}` moves/renames from {label}."
+            if _is_move_ask_system_target(label):
+                if not pending_ask[0]:
+                    pending_ask = (
+                        "ask",
+                        f"`{head}` moves/renames from {label}. Approve only if you asked for this move.",
+                    )
+            else:
+                return "deny", f"Blocked: `{head}` moves/renames from {label}."
     if dest:
         kind, label, _ = _match_protected_target(dest, folder, config)
         if kind == "system":
-            return "deny", f"Blocked: `{head}` destination targets {label}."
-    return None, ""
+            if _is_move_ask_system_target(label):
+                if not pending_ask[0]:
+                    pending_ask = (
+                        "ask",
+                        f"`{head}` moves/renames into {label}. Approve only if you asked for this move.",
+                    )
+            else:
+                return "deny", f"Blocked: `{head}` destination targets {label}."
+    return pending_ask
 
 
 def _is_remote_rclone_spec(target):
@@ -2050,6 +2072,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 )
                 if verdict[0] == "deny":
                     return verdict
+                _record_ask(verdict)
             else:
                 verdict = _check_delete_targets(
                     args, f"[IO.{io_type}]::Delete", folder, config, raw_for_override
@@ -2068,12 +2091,13 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 return verdict
             _record_ask(verdict)
 
-        # Move / rename commands (allowed on protected volumes/paths; denied on system/credential roots)
+        # Move / rename commands (allowed on protected volumes/paths; ask on Windows drive/system dirs; denied on credential, home, or POSIX roots)
         elif head in MOVE_HEADS:
             sources, dest = _extract_move_src_dst(head, tokens)
             verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override)
             if verdict[0] == "deny":
                 return verdict
+            _record_ask(verdict)
 
         # find ... -delete / -exec rm (F4)
         elif head in ("find", "find.exe"):
@@ -2128,6 +2152,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override)
                     if verdict[0] == "deny":
                         return verdict
+                    _record_ask(verdict)
 
         # git -C <protected> clean -f... (F4)
         elif head in ("git", "git.exe"):
@@ -2226,10 +2251,17 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
             for lit in lits:
                 kind, label, _ = _match_protected_target(lit, cwd, config)
                 if kind == "system":
-                    return (
-                        "deny",
-                        f"Blocked: inline `{lang}` move/rename call targets {label}.",
-                    )
+                    if _is_move_ask_system_target(label):
+                        if not pending_ask[0]:
+                            pending_ask = (
+                                "ask",
+                                f"Inline `{lang}` moves/renames on {label}. Approve only if you asked for this move.",
+                            )
+                    else:
+                        return (
+                            "deny",
+                            f"Blocked: inline `{lang}` move/rename call targets {label}.",
+                        )
     return pending_ask
 
 

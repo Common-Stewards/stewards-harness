@@ -106,19 +106,37 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             'bash -c "rm -rf ~/.ssh"',
             "python -c \"import shutil; shutil.rmtree('~/.claude')\"",
             "node -e \"require('fs').rmSync('C:/Windows/System32', {recursive: true})\"",
-            # System folders and credentials stay hard-denied for both moves and deletes
+            # System-root deletes and credential/home moves stay hard-denied
+            'mv ~/.ssh/id_ed25519 /tmp/key',
+            'mv ~/.claude/settings.json /tmp/settings.json',
+            'mv ~ /tmp/home',
+            r'[IO.File]::Delete("C:\Windows\System32\cmd.exe")',
+            "python -c \"import os; os.rename('~/.ssh/id_ed25519', '/tmp/key')\"",
+            "node -e \"require('fs').renameSync('~/.ssh/config', '/tmp/c')\"",
+        ):
+            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
+
+    def test_windows_drive_root_and_system_dir_moves_ask(self):
+        """Moves touching Windows drive roots (e.g. C:\\), C:/Windows, or Program Files prompt (`ask`); deletes stay denied."""
+        cfg = self.make_media_cfg()
+        for cmd in (
+            'Move-Item "C:\\staging\\file.txt" "C:\\"',
+            r'Move-Item "C:\staging\file.txt" "C:\\"',
+            'mv "C:/staging/file.txt" "C:/"',
             'mv "C:/Windows/win.ini" "C:/tmp/win.ini"',
+            'mv "/c/Windows/win.ini" "/c/tmp/win.ini"',
             'Move-Item "C:\\tmp\\x.dll" "C:\\Windows\\System32\\x.dll"',
             'Rename-Item -Path "C:\\Windows\\System32\\a.dll" -NewName "b.dll"',
-            'mv ~/.ssh/id_ed25519 /tmp/key',
-            r'[IO.File]::Delete("C:\Windows\System32\cmd.exe")',
             r'[IO.File]::Move("C:\Windows\win.ini", "C:\tmp\win.ini")',
             r'[IO.Directory]::Move("C:\tmp\d", "C:\Program Files\d")',
             "python -c \"import shutil; shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
-            "python -c \"import os; os.rename('~/.ssh/id_ed25519', '/tmp/key')\"",
+            "python -c \"import shutil; shutil.move('C:/tmp/a.txt', 'C:/')\"",
             "node -e \"require('fs').renameSync('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
+            r'rclone move "C:\staging\a.txt" "C:\Program Files\App\a.txt"',
         ):
-            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
+            dec, reason = run_shell(cmd, config=cfg)
+            self.assertEqual(dec, "ask", cmd)
+            self.assertIn("Approve only if you asked for this move", reason, cmd)
 
     def test_f4_x5_indirect_deletes_heredocs_and_rclone_ask(self):
         cfg = self.make_media_cfg()
@@ -227,7 +245,8 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             "rm -f F:/Archive/a.txt && rm -rf ~/.ssh",
             r'[IO.File]::Delete("F:\Archive\a.txt"); [IO.File]::Delete("C:\Windows\System32\cmd.exe")',
             "python -c \"import os, shutil; os.remove('F:/Archive/a.txt'); shutil.rmtree('~/.ssh')\"",
-            "python -c \"import os, shutil; os.remove('F:/Archive/a.txt'); shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
+            "python -c \"import os, shutil; shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini'); shutil.rmtree('~/.ssh')\"",
+            'mv "C:/Windows/win.ini" ~/.ssh/config',
         ):
             self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
 
