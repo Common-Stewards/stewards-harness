@@ -1,6 +1,6 @@
 # Team Harness (`team-harness@stewards-market`)
 
-Shared Claude Code workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`), a read-only fresh-eyes `reviewer` agent (`model: inherit`), a validated auto-merge gatekeeper (`scripts/validated_merge.py`), a fail-open `SessionStart` Python/`guard.json` environment check, and a Windows-hardened `PreToolUse` action guard (`scripts/guard_actions.py` + `scripts/unwrap.py`).
+Shared Claude Code workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`, `x-bookmark-review`), a read-only fresh-eyes `reviewer` agent (`model: inherit`), a validated auto-merge gatekeeper (`scripts/validated_merge.py`), a fail-open `SessionStart` Python/`guard.json` environment check, and a Windows-hardened `PreToolUse` action guard (`scripts/guard_actions.py` + `scripts/unwrap.py`).
 
 ## Install
 

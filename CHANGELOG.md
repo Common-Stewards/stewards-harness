@@ -2,6 +2,12 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.0
+
+Added the `x-bookmark-review` skill to `team-harness` for structured social-bookmark intake reviews (other plugins and hooks unchanged).
+
+- **New `x-bookmark-review` skill (`plugins/team-harness/skills/x-bookmark-review/SKILL.md`):** Enforces untrusted-input boundaries across posts and linked sources, primary-source verification, **"What can we adapt?"** extraction (`adapt` decision), dynamic model-routing assessment (fast cloud, small/local, short-circuit patterns), exact clickable source URLs without fabrication, and explicit write-scope discipline. Includes three eval cases (`ordinary`, `guardrail`, `edge`).
+
 ## 0.7.0
 
 Added the validated auto-merge gatekeeper (`validated_merge.py`) and merge-surface enforcement in `team-harness`. Other plugins are unchanged.
