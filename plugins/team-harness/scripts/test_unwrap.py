@@ -838,15 +838,49 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "ruby -e \"File.open('~/.ssh/config', 'w') { |f| f.write('x') }\"",
             "ruby -e \"File.write('~/.ssh/config', 'x')\"",
             "node -e \"fs.openSync('~/.ssh/config', 'w')\"",
+            "node -e \"fs.promises.open('~/.ssh/config', 'w')\"",
         ):
             self.assertEqual(run_shell(cmd)[0], "deny", cmd)
         self.assertEqual(
             run_shell("ruby -e \"File.open('.claude/settings.json', 'w') { |f| f.write('{}') }\"")[0],
             "ask",
         )
-        self.assertIsNone(
-            run_shell("ruby -e \"File.open('~/.ssh/config', 'r') { |f| puts f.read }\"")[0]
+        for safe in (
+            "ruby -e \"File.open('~/.ssh/config', 'r') { |f| puts f.read }\"",
+            "node -e \"window.open('~/.ssh/config', 'x')\"",
+            "node -e \"db.open('~/.ssh/config', 'w')\"",
+        ):
+            self.assertIsNone(run_shell(safe)[0], safe)
+        # Regex fallback for malformed Python Path(...).open must not raise UnboundLocalError
+        res = unwrap.check_interpreter_snippets(
+            [("python", "Path('~/.ssh/config').open('w'); def broken(:")],
+            "C:/work/repo",
+            unwrap.GuardConfig(),
         )
+        self.assertEqual(res[0], "deny")
+
+    def test_guard_json_null_root_and_composed_no_access_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "guard.json").write_text("null", encoding="utf-8")
+            cfg = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+            self.assertTrue(cfg.config_error)
+
+        cfg = unwrap.GuardConfig(no_access_paths=["c:/secret/client"])
+        for cmd in (
+            "python -c \"import os; print(open(os.path.join('C:/secret', 'client', 'a.txt')).read())\"",
+            "python -c \"import os\nwith open(os.path.join('C:/secret', 'client', 'a.txt')) as f: print(f.read())\"",
+            "python -c \"from pathlib import Path; p = Path('C:/secret') / 'client' / 'a.txt'; print(p.read_text())\"",
+            "python -c \"root = 'C:/sec' + 'ret'; p = f'{root}/client/a.txt'; print(open(p).read())\"",
+            "node -e \"const path = require('path'); console.log(path.join('C:/secret', 'client', 'a.txt'))\"",
+            "node -e \"const p = 'C:/sec' + 'ret/client/a.txt'; console.log(p)\"",
+            "ruby -e \"puts File.join('C:/secret', 'client', 'a.txt')\"",
+        ):
+            all_cmds, snippets, _ = unwrap.extract_wrapped_commands(cmd)
+            self.assertEqual(
+                unwrap.check_no_access_in_shell(all_cmds, snippets, "C:/work/repo", cfg, raw_original_command=cmd)[0],
+                "deny",
+                cmd,
+            )
 
     def test_python_39_syntax_compat(self):
         import ast

@@ -302,12 +302,14 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
     guard_json = os.path.join(cdir, "guard.json")
     if os.path.isfile(guard_json):
         data = None
+        parsed_ok = False
         try:
             with open(guard_json, encoding="utf-8") as f:
                 data = json.load(f)
+            parsed_ok = True
         except Exception as exc:
             cfg.config_error = f"Invalid JSON in {guard_json}: {exc}"
-        if data is not None and not isinstance(data, dict):
+        if parsed_ok and not isinstance(data, dict):
             cfg.config_error = f"Invalid guard.json root in {guard_json}: expected JSON object"
             data = None
         if isinstance(data, dict):
@@ -3122,6 +3124,25 @@ def _ast_eval_path(node, env, aliases=None, cwd=""):
         if lv is not None and rv is not None and (lp or rp):
             return _join_path_parts([lv, rv]), True
         return None, bool(lp or rp)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        lv, lp = _ast_eval_path(node.left, env, aliases=aliases, cwd=cwd)
+        rv, rp = _ast_eval_path(node.right, env, aliases=aliases, cwd=cwd)
+        if lv is not None and rv is not None and not lp and not rp:
+            return lv + rv, False
+        return None, False
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for v in node.values:
+            if isinstance(v, ast.Constant) and isinstance(v.value, str):
+                parts.append(v.value)
+            elif isinstance(v, ast.FormattedValue):
+                ev, _ = _ast_eval_path(v.value, env, aliases=aliases, cwd=cwd)
+                if ev is None:
+                    return None, False
+                parts.append(ev)
+            else:
+                return None, False
+        return "".join(parts), False
     if isinstance(node, ast.Attribute) and node.attr == "parent":
         rv, rp = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
         if rv and rp:
@@ -3549,7 +3570,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     fs_move_open_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\("
     )
-    open_call_re = re.compile(r"\bopen(?:Sync)?\s*\(")
+    open_call_re = re.compile(r"(?:(?<!\.)\bopen|\b(?:io|File|IO)\.open|\bfs\.(?:promises\.)?open(?:Sync)?)\s*\(")
     path_write_re = re.compile(r"\bPath\s*\(")
     path_chain_method_re = re.compile(r"\s*\.\s*(write_text|write_bytes|open|rename|replace|unlink|rmdir)\s*\(")
     js_write_re = re.compile(
@@ -3632,7 +3653,6 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if v_w[0] == "deny":
                     return v_w
             elif method_name == "open":
-                path_handled_method_positions.add(m_vm.start(2))
                 if _is_writable_open_mode(method_args, lit_re, positional_index=0):
                     v_w = _check_write_targets(lang, recv_targets)
                     if v_w[0] == "deny":
@@ -3679,7 +3699,6 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if v_w[0] == "deny":
                     return v_w
             elif method_name == "open":
-                path_handled_method_positions.add(m_vm.start(2))
                 if _is_writable_open_mode(method_args, lit_re, positional_index=0):
                     v_w = _check_write_targets(lang, recv_targets)
                     if v_w[0] == "deny":
@@ -4495,6 +4514,115 @@ def _check_shell_candidate_path(raw_cand, base_dir, config):
     return None, ""
 
 
+def _extract_snippet_composed_paths(lang, code, cwd):
+    """Extract statically composed path candidates from inline interpreter snippets."""
+    results = []
+    seen = set()
+
+    def _add(val):
+        if val and val not in seen:
+            seen.add(val)
+            results.append(val)
+
+    if lang == "python":
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            aliases = {}
+            env = {}
+
+            def _scan_expr(expr):
+                if expr is None or isinstance(expr, ast.stmt):
+                    return
+                if isinstance(expr, ast.expr):
+                    val, _ = _ast_eval_path(expr, env, aliases=aliases, cwd=cwd)
+                    if val:
+                        _add(val)
+                for child in ast.iter_child_nodes(expr):
+                    _scan_expr(child)
+
+            def _walk_stmts(stmts):
+                for st in stmts:
+                    if isinstance(st, ast.Import):
+                        for al in st.names:
+                            aliases[al.asname or al.name] = al.name
+                    elif isinstance(st, ast.ImportFrom):
+                        mod = st.module or ""
+                        for al in st.names:
+                            aliases[al.asname or al.name] = f"{mod}.{al.name}" if mod else al.name
+                    elif isinstance(st, ast.Assign):
+                        _scan_expr(st.value)
+                        val, is_p = _ast_eval_path(st.value, env, aliases=aliases, cwd=cwd)
+                        for tgt in st.targets:
+                            if isinstance(tgt, ast.Name):
+                                env[tgt.id] = (val, is_p)
+                    elif isinstance(st, ast.AnnAssign):
+                        if st.value is not None:
+                            _scan_expr(st.value)
+                            val, is_p = _ast_eval_path(st.value, env, aliases=aliases, cwd=cwd)
+                            if isinstance(st.target, ast.Name):
+                                env[st.target.id] = (val, is_p)
+                    else:
+                        for child in ast.iter_child_nodes(st):
+                            if not isinstance(child, ast.stmt):
+                                _scan_expr(child)
+                        for attr in ("body", "orelse", "finalbody"):
+                            sub = getattr(st, attr, None)
+                            if isinstance(sub, list):
+                                _walk_stmts(sub)
+                        if isinstance(st, ast.Try):
+                            for h in st.handlers:
+                                _walk_stmts(h.body)
+
+            _walk_stmts(tree.body)
+            return results
+
+    # Non-Python (node/ruby/perl) or Python syntax fallback
+    lit_re = re.compile(r"""(?:'([^']{1,400})'|"([^"]{1,400})")""")
+    assigns = _extract_snippet_assignments(code)
+    for _, _, val, _ in assigns:
+        if val:
+            _add(val)
+    join_re = re.compile(r"\b(?:(?:os\.)?path\.(?:join|resolve)|File\.join|Path)\s*\(")
+    for pos, arg_str in _iter_call_args(code, join_re):
+        vmap = _var_map_before(assigns, pos)
+        parts = []
+        for raw_a in _split_top_level_args(arg_str):
+            cands = _resolve_call_arg_targets(raw_a, vmap, [], lit_re)
+            if len(cands) == 1:
+                parts.append(cands[0])
+            else:
+                parts = []
+                break
+        if parts:
+            _add(_join_path_parts(parts))
+    # Simple `'a' + 'b'` literal concatenation (and `var + 'b'`)
+    concat_re = re.compile(
+        r"""(?:'([^']{1,200})'|"([^"]{1,200})"|\b([A-Za-z_][A-Za-z0-9_]*)\b)"""
+        r"""(?:\s*\+\s*(?:'([^']{1,200})'|"([^"]{1,200})"|\b([A-Za-z_][A-Za-z0-9_]*)\b))+"""
+    )
+    part_re = re.compile(r"""'([^']{1,200})'|"([^"]{1,200})"|\b([A-Za-z_][A-Za-z0-9_]*)\b""")
+    for m in concat_re.finditer(code):
+        vmap = _var_map_before(assigns, m.start())
+        pieces = []
+        for pm in part_re.finditer(m.group(0)):
+            lit_v = pm.group(1) or pm.group(2)
+            if lit_v is not None:
+                pieces.append(lit_v)
+            else:
+                var_v = pm.group(3)
+                if var_v in vmap and len(vmap[var_v]) == 1:
+                    pieces.append(vmap[var_v][0])
+                else:
+                    pieces = []
+                    break
+        if len(pieces) >= 2:
+            _add("".join(pieces))
+    return results
+
+
 def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_original_command=""):
     """Check `noAccessPaths` (and disallowed `laneRoots`) across shell commands and inline code."""
     if not config or (not config.no_access_paths and not (config.lane_check_enabled and config.lane_roots)):
@@ -4541,17 +4669,16 @@ def check_no_access_in_shell(all_cmds, interp_snippets, cwd, config, raw_origina
                     if v_tok[0]:
                         return v_tok
 
-    for _, code in interp_snippets or []:
+    for lang, code in interp_snippets or []:
         uses_home = bool(re.search(r"expanduser|Path\.home|USERPROFILE|\bHOME\b", code, re.I))
-        for m in lit_re.finditer(code):
-            lit = m.group(1) or m.group(2)
-            if not lit:
-                continue
-            v_lit = _check_shell_candidate_path(lit, cwd, config)
+        cands = [m.group(1) or m.group(2) for m in lit_re.finditer(code) if (m.group(1) or m.group(2))]
+        cands.extend(_extract_snippet_composed_paths(lang, code, cwd))
+        for cand in cands:
+            v_lit = _check_shell_candidate_path(cand, cwd, config)
             if v_lit[0]:
                 return v_lit
-            if uses_home and not absolute(lit):
-                v_home = _check_shell_candidate_path(lit, home_dir, config)
+            if uses_home and not absolute(cand):
+                v_home = _check_shell_candidate_path(cand, home_dir, config)
                 if v_home[0]:
                     return v_home
 
