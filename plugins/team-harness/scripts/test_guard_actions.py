@@ -1075,5 +1075,55 @@ class UnifiedGuards061Tests(unittest.TestCase):
                     os.environ["STEWARDS_FAIL_CLOSED"] = prev_fc
 
 
+    def test_validated_auto_merge_surfaces_and_gatekeeper_flags(self):
+        cfg_auto = unwrap.GuardConfig(repo_merge_mode="validated-auto")
+        # Direct gh pr merge in validated-auto repo prompts with resolved validated_merge.py path
+        dec, reason = guard.shell_decision("gh pr merge 9 --squash", "C:/nonexistent/repo", config=cfg_auto)
+        self.assertEqual(dec, "ask")
+        self.assertIn("validated_merge.py", reason)
+
+        # -R/--repo before or after `pr merge` outside matching local repo prompts
+        cfg_plain = unwrap.GuardConfig()
+        for cmd in (
+            "gh -R example-org/example-repo pr merge 9 --squash",
+            "gh pr merge 9 --repo example-org/example-repo --squash",
+            "gh pr merge 9 -Rexample-org/example-repo --squash",
+        ):
+            self.assertEqual(guard.shell_decision(cmd, "C:/nonexistent/dir", config=cfg_plain)[0], "ask", cmd)
+
+        # REST PR merge and GraphQL merge mutations / --input / query=@ prompt
+        for api_cmd in (
+            "gh api -X PUT repos/example-org/example-repo/pulls/9/merge",
+            "gh api --method PUT repos/example-org/example-repo/pulls/9/merge",
+            "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"1\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"1\"}) { clientMutationId } }'",
+            "gh api graphql -F query=@merge.graphql",
+            "gh api graphql --input payload.json",
+        ):
+            self.assertEqual(guard.shell_decision(api_cmd, "C:/nonexistent/repo", config=cfg_plain)[0], "ask", api_cmd)
+
+        # Read-only GraphQL query passes cleanly
+        self.assertIsNone(
+            guard.shell_decision("gh api graphql -f query='query { viewer { login } }'", "C:/nonexistent/repo", config=cfg_plain)[0]
+        )
+
+        # validated_merge.py invocation rules: normal allowed, --owner-approved ask, --admin deny
+        self.assertIsNone(
+            guard.shell_decision("python plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo", "C:/nonexistent/repo", config=cfg_auto)[0]
+        )
+        self.assertEqual(
+            guard.shell_decision("py -3 plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo --owner-approved", "C:/nonexistent/repo", config=cfg_auto)[0],
+            "ask",
+        )
+        self.assertEqual(
+            guard.shell_decision("python plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo --owner", "C:/nonexistent/repo", config=cfg_auto)[0],
+            "ask",
+        )
+        self.assertEqual(
+            guard.shell_decision("python -W ignore plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo --admin", "C:/nonexistent/repo", config=cfg_auto)[0],
+            "deny",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

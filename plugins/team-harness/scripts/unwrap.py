@@ -11,10 +11,12 @@ import ast
 import base64
 import ctypes
 from dataclasses import dataclass, field
+import fnmatch
 import json
 import os
 import re
 import string
+import subprocess
 
 MAX_UNWRAP_DEPTH = 4
 
@@ -246,6 +248,8 @@ class GuardConfig:
     repo_root: str = ""
     repo_is_shared_checkout: bool = False
     repo_owner_only_merge: bool = False
+    repo_merge_mode: str = ""
+    repo_owner_gated_paths: list = field(default_factory=list)
     is_worktree_fn: object = None  # optional test override: fn(repo_root) -> bool
     repo_lane: str = ""
     allowed_lanes: list = field(default_factory=list)
@@ -268,6 +272,112 @@ def has_owner_only_merge_policy(text):
         or re.search(r"Always waits for the (?:owner|admin)[*_` \t]*:[*_` \t]*every\s+change\b", text, re.I)
         or re.search(r"Owner[\s-]only\s+merge[*_` \t]*:[*_` \t]*(?:true|yes)\b", text, re.I)
     )
+
+
+def parse_merge_policy(text):
+    """Parse merge mode ('owner-only', 'validated-auto', or '') and explicit Owner-gated paths from harness.md."""
+    if not text:
+        return "", []
+    mode = ""
+    if re.search(r"Mode[*_` \t]*:[*_` \t]*owner-only\b", text, re.I):
+        mode = "owner-only"
+    elif re.search(r"Mode[*_` \t]*:[*_` \t]*validated-auto\b", text, re.I):
+        mode = "validated-auto"
+    elif has_owner_only_merge_policy(text):
+        mode = "owner-only"
+
+    owner_paths = []
+    m_paths = re.search(r"Owner-gated\s+paths[*_` \t]*:([^\n]+)", text, re.I)
+    if m_paths:
+        for pat in re.findall(r"`([^`]+)`", m_paths.group(1)):
+            cleaned = pat.strip()
+            if cleaned and cleaned not in owner_paths:
+                owner_paths.append(cleaned)
+    return mode, owner_paths
+
+
+def matches_owner_gated_path(file_path, patterns):
+    """True when repo-relative `file_path` matches any prefix or glob in `patterns`."""
+    if not file_path or not patterns:
+        return False
+    p = str(file_path).replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    p = p.lstrip("/").lower()
+    if not p:
+        return False
+    for raw in patterns:
+        if not raw:
+            continue
+        pat = str(raw).replace("\\", "/")
+        while pat.startswith("./"):
+            pat = pat[2:]
+        pat = pat.lstrip("/").lower()
+        if not pat:
+            continue
+        if any(ch in pat for ch in "*?["):
+            if pat.endswith("/"):
+                if fnmatch.fnmatchcase(p, pat + "*"):
+                    return True
+            else:
+                if fnmatch.fnmatchcase(p, pat) or fnmatch.fnmatchcase(p, pat + "/*"):
+                    return True
+        elif pat.endswith("/"):
+            if p.startswith(pat):
+                return True
+        else:
+            if p == pat or p.startswith(pat + "/"):
+                return True
+    return False
+
+
+_MERGE_MODE_RANK = {"": 0, "validated-auto": 1, "owner-only": 2}
+
+
+def _stricter_merge_mode(a, b):
+    return a if _MERGE_MODE_RANK.get(a, 0) >= _MERGE_MODE_RANK.get(b, 0) else b
+
+
+def _read_base_ref_merge_mode(repo_root):
+    """Read `.claude/harness.md` merge mode from local `refs/remotes/origin/<default>` (no stale cache)."""
+    if not repo_root or not os.path.exists(os.path.join(repo_root, ".git")):
+        return ""
+    candidates = []
+    try:
+        sym = subprocess.run(
+            ["git", "-C", repo_root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+        )
+        if sym.returncode == 0 and sym.stdout.strip():
+            br = sym.stdout.strip()
+            if br.startswith("origin/"):
+                br = br[len("origin/") :]
+            if br:
+                candidates.append(br)
+    except Exception:
+        pass
+    for fallback in ("main", "master"):
+        if fallback not in candidates:
+            candidates.append(fallback)
+    for branch in candidates:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", repo_root, "show", f"refs/remotes/origin/{branch}:.claude/harness.md"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=2,
+            )
+            if proc.returncode == 0:
+                return parse_merge_policy(proc.stdout)[0]
+        except Exception:
+            continue
+    return ""
 
 
 def find_repo_root(cwd):
@@ -454,8 +564,10 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                     text = f.read()
                 if re.search(r"shared\s+checkout\s*:\s*never\s+switch\s+branch", text, re.I):
                     cfg.repo_is_shared_checkout = True
-                if has_owner_only_merge_policy(text):
-                    cfg.repo_owner_only_merge = True
+                m_mode, m_paths = parse_merge_policy(text)
+                cfg.repo_merge_mode = m_mode
+                cfg.repo_owner_gated_paths = m_paths
+                cfg.repo_owner_only_merge = m_mode == "owner-only"
                 m_branch = re.search(r"\*\*Default branch:\*\*\s*`([^`]+)`", text, re.I)
                 if m_branch:
                     br = m_branch.group(1).strip()
@@ -4019,25 +4131,57 @@ def _is_shared_checkout_dir(target_dir, config):
     return False
 
 
+def get_repo_merge_mode(target_dir, config, base_cwd=""):
+    """Return effective merge mode ('owner-only', 'validated-auto', or '') for `target_dir`.
+
+    Compares working-tree `.claude/harness.md` against local `refs/remotes/origin/<default>:.claude/harness.md`
+    when inside a real git repo and returns the stricter mode (`owner-only` > `validated-auto` > '').
+    """
+    wt_mode = ""
+    repo_root = ""
+
+    def _cfg_mode(cfg):
+        if not cfg:
+            return ""
+        if cfg.repo_owner_only_merge:
+            return "owner-only"
+        return cfg.repo_merge_mode or ""
+
+    if not target_dir:
+        wt_mode = _cfg_mode(config)
+        repo_root = config.repo_root if config else ""
+    else:
+        t_norm = norm_path(target_dir)
+        cfg_applies = False
+        if config:
+            if config.repo_root and is_under(t_norm, norm_path(config.repo_root)):
+                cfg_applies = True
+                repo_root = config.repo_root
+            elif not config.repo_root and (not base_cwd or is_under(t_norm, norm_path(base_cwd))):
+                cfg_applies = True
+        if cfg_applies:
+            wt_mode = _stricter_merge_mode(wt_mode, _cfg_mode(config))
+        other_root = find_repo_root(target_dir)
+        if other_root:
+            repo_root = other_root
+            if not config or not config.repo_root or norm_path(other_root) != norm_path(config.repo_root):
+                hmd = os.path.join(other_root, ".claude", "harness.md")
+                try:
+                    if os.path.isfile(hmd):
+                        with open(hmd, encoding="utf-8", errors="ignore") as f:
+                            wt_mode = _stricter_merge_mode(wt_mode, parse_merge_policy(f.read())[0])
+                except Exception:
+                    pass
+
+    if repo_root and os.path.exists(os.path.join(repo_root, ".git")):
+        base_mode = _read_base_ref_merge_mode(repo_root)
+        wt_mode = _stricter_merge_mode(wt_mode, base_mode)
+    return wt_mode
+
+
 def is_owner_only_merge_dir(target_dir, config, base_cwd=""):
     """True when target_dir belongs to a repo whose .claude/harness.md requires owner approval to merge."""
-    if not target_dir:
-        return bool(config and config.repo_owner_only_merge)
-    if config and config.repo_owner_only_merge:
-        if config.repo_root and is_under(norm_path(target_dir), norm_path(config.repo_root)):
-            return True
-        if not config.repo_root and (not base_cwd or is_under(norm_path(target_dir), norm_path(base_cwd))):
-            return True
-    other_root = find_repo_root(target_dir)
-    if other_root and (not config or not config.repo_root or norm_path(other_root) != norm_path(config.repo_root)):
-        hmd = os.path.join(other_root, ".claude", "harness.md")
-        try:
-            if os.path.isfile(hmd):
-                with open(hmd, encoding="utf-8", errors="ignore") as f:
-                    return has_owner_only_merge_policy(f.read())
-        except Exception:
-            return False
-    return False
+    return get_repo_merge_mode(target_dir, config, base_cwd=base_cwd) == "owner-only"
 
 
 def check_shared_checkout(command, cwd, config):

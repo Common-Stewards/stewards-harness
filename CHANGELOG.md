@@ -2,6 +2,22 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.7.0
+
+Added the validated auto-merge gatekeeper (`validated_merge.py`) and merge-surface enforcement in `team-harness`. Other plugins are unchanged.
+
+- **Validated auto-merge gatekeeper (`plugins/team-harness/scripts/validated_merge.py` + `test_validated_merge.py`):**
+  - Routes multi-account `gh` calls in memory via per-machine `guard.json` `ghAccountByOwner` (stripping ambient `GH_TOKEN`/`GITHUB_TOKEN` during `gh auth token --user` lookup and verifying `gh api user --jq .login` before any write; never calls `gh auth switch`).
+  - Verifies PR preconditions (open, non-draft, non-fork, targeting default branch, acceptable `mergeStateStatus` including `UNSTABLE`, retrying once on `UNKNOWN`), reads base-branch `.claude/harness.md` (`Mode: validated-auto` and explicit `Owner-gated paths:`), inspects paginated `pulls/<N>/files` including renamed `previous_filename` entries against `Owner-gated paths` union `UNIVERSAL_OWNER_GATED_PATHS`, and verifies `gh pr checks --required`.
+  - Fetches commit-pinned `compare/<base>...<head>` diffs, omits allowlisted non-executable lockfile bodies when both old and new basenames match (`[lockfile omitted: N lines]`), enforces a 120,000-byte diff cap, resolves author identity with runtime env-marker precedence, and invokes an independent cross-model read-only CLI reviewer (`codex` or `claude`, strictly distinct from the author) in an empty temp dir with sanitized env and strict SHA-bound JSON-schema validation.
+  - Enforces `--owner-approved` when any changed or renamed file hits an owner-gated path, squash-merges via `gh pr merge --squash --match-head-commit <SHA>` (never `--admin` or `--delete-branch`), posts a best-effort PR receipt comment, and returns deterministic exit codes (`0`/`2`/`3`/`4`) and `--json` output.
+- **Merge-surface guards & policy parser (`unwrap.py`, `guard_actions.py`):**
+  - Added `parse_merge_policy`, `matches_owner_gated_path`, and base-ref-checked `get_repo_merge_mode` (comparing working tree against `refs/remotes/origin/<default>` so a branch cannot weaken its own merge policy).
+  - Updated `_check_github_writes` to prompt (`ask`) on direct `gh pr merge` in `validated-auto` repos (pointing to the resolved `validated_merge.py` path) or with `-R`/`--repo` outside a matching checkout, REST `pulls/<N>/merge`, and GraphQL `mergePullRequest`/`enablePullRequestAutoMerge`/`--input`/`query=@` calls.
+  - Added `_check_validated_merge_invocation` (`--admin` -> `deny`, `--owner-approved` -> `ask`, standard calls allowed).
+- **Repo profile, skills, template, and CI:**
+  - Switched `.claude/harness.md` to `Mode: validated-auto` with explicit `Owner-gated paths:` covering guard scripts, hooks, workflows, and policy files; updated `templates/harness.md`, `wrap-up/SKILL.md`, `triage-prs/SKILL.md`, and `.github/workflows/check.yml`.
+
 ## 0.6.2
 
 Streamlined `team-harness` guard rules and reconciled unified guards (`0.6.1`) with protected-volume delete-only prompting. Other plugins are unchanged.

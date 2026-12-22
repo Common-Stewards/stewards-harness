@@ -394,11 +394,79 @@ _GH_PROTECTED_API = [
     (re.compile(r"(^|/)branches/[^/\s]+/protection\b"), "changes branch protection"),
     (re.compile(r"(^|/)rulesets\b"), "changes repository rulesets"),
     (re.compile(r"(^|/)git/refs/heads/(main|master)\b"), "moves the default branch"),
+    (re.compile(r"(^|/)pulls/\d+/merge\b"), "merges a pull request via REST API"),
 ]
+_VALIDATED_MERGE_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "validated_merge.py"
+).replace("\\", "/")
+_REPO_SLUG_RE = re.compile(r"[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$")
+_GRAPHQL_MERGE_MUTATION_RE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge)\b")
+
+
+def _normalize_repo_slug(raw):
+    if not raw:
+        return ""
+    s = str(raw).strip().strip('"').strip("'")
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", s):
+        return s.lower()
+    m = _REPO_SLUG_RE.search(s)
+    if m:
+        return f"{m.group(1)}/{m.group(2)}".lower()
+    return ""
+
+
+def _extract_origin_repo_slug(repo_root):
+    """Resolve `owner/repo` from local repo's `origin` remote."""
+    if not repo_root:
+        return ""
+    try:
+        dot_git = os.path.join(repo_root, ".git")
+        git_dir = dot_git
+        if os.path.isfile(dot_git):
+            with open(dot_git, encoding="utf-8", errors="ignore") as f:
+                first = f.readline().strip()
+            if first.lower().startswith("gitdir:"):
+                gd = first.split(":", 1)[1].strip()
+                git_dir = gd if os.path.isabs(gd) else os.path.join(repo_root, gd)
+                commondir_file = os.path.join(git_dir, "commondir")
+                if os.path.isfile(commondir_file):
+                    with open(commondir_file, encoding="utf-8", errors="ignore") as cf:
+                        cd_rel = cf.read().strip()
+                    if cd_rel:
+                        git_dir = cd_rel if os.path.isabs(cd_rel) else os.path.normpath(os.path.join(git_dir, cd_rel))
+        cfg_path = os.path.join(git_dir, "config")
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, encoding="utf-8", errors="ignore") as f:
+                in_origin = False
+                for line in f:
+                    s = line.strip()
+                    if s.startswith("["):
+                        in_origin = bool(re.match(r'^\[remote\s+"origin"\]$', s, re.I))
+                        continue
+                    if in_origin and re.match(r"^url\s*=", s, re.I):
+                        slug = _normalize_repo_slug(s.split("=", 1)[1].strip())
+                        if slug:
+                            return slug
+    except Exception:
+        pass
+    try:
+        out = subprocess.run(
+            ["git", "-C", repo_root, "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return _normalize_repo_slug(out.stdout.strip())
+    except Exception:
+        pass
+    return ""
 
 
 def _check_github_writes(command, config=None, cwd=""):
-    """Hold `gh pr merge --admin`, owner-only `gh pr merge`, and `gh api` default-branch/protection writes."""
+    """Hold `gh pr merge` (admin/owner-only/validated-auto/out-of-repo `-R`), REST PR merge, GraphQL merge mutations, and protection writes."""
     protected_branches = PROTECTED | (set(config.protected_branches) if config else set())
     folder = unwrap.to_windows(cwd) if cwd else ""
     for seg, next_op in unwrap.iter_expanded_segments(command):
@@ -415,10 +483,21 @@ def _check_github_writes(command, config=None, cwd=""):
         if head not in ("gh", "gh.exe"):
             continue
 
-        # Skip leading gh global flags such as -R/--repo/-h/--hostname before the subcommand.
+        # Parse leading gh global flags (including -R/--repo) before the subcommand.
+        leading_repo = ""
         idx = 1
         while idx < len(t) and t[idx].startswith("-"):
-            if t[idx] in ("-R", "--repo", "-h", "--hostname") and idx + 1 < len(t):
+            tok = t[idx]
+            if tok in ("-R", "--repo") and idx + 1 < len(t):
+                leading_repo = t[idx + 1]
+                idx += 2
+            elif tok.startswith("--repo="):
+                leading_repo = tok.split("=", 1)[1]
+                idx += 1
+            elif tok.startswith("-R") and len(tok) > 2:
+                leading_repo = tok[2:]
+                idx += 1
+            elif tok in ("-h", "--hostname") and idx + 1 < len(t):
                 idx += 2
             else:
                 idx += 1
@@ -427,12 +506,42 @@ def _check_github_writes(command, config=None, cwd=""):
 
         if t[idx] == "pr" and idx + 1 < len(t) and t[idx + 1] == "merge":
             merge_args = t[idx + 2 :]
-            if "--admin" in merge_args:
+            if "--admin" in merge_args or any(a.startswith("--admin=") for a in merge_args):
                 return ("ask", "`gh pr merge --admin` skips the branch's required checks and reviews. It needs a "
                                "person's yes in this conversation.")
-            if unwrap.is_owner_only_merge_dir(folder, config, base_cwd=cwd):
+            repo_flag = leading_repo
+            m_i = 0
+            while m_i < len(merge_args):
+                ma = merge_args[m_i]
+                if ma in ("-R", "--repo") and m_i + 1 < len(merge_args):
+                    repo_flag = merge_args[m_i + 1]
+                    m_i += 2
+                    continue
+                if ma.startswith("--repo="):
+                    repo_flag = ma.split("=", 1)[1]
+                elif ma.startswith("-R") and len(ma) > 2:
+                    repo_flag = ma[2:]
+                m_i += 1
+            mode = unwrap.get_repo_merge_mode(folder, config, base_cwd=cwd)
+            if mode == "owner-only":
                 return ("ask", "This repository's `.claude/harness.md` requires the owner/admin to approve every "
                                "merge. `gh pr merge` needs a person's yes in this conversation.")
+            if mode == "validated-auto":
+                return (
+                    "ask",
+                    f"This repository uses validated-auto merge policy. Run `python {_VALIDATED_MERGE_SCRIPT} <PR> --repo OWNER/REPO` "
+                    "for required CI + independent cross-model validation, or confirm here to merge manually.",
+                )
+            if repo_flag:
+                target_slug = _normalize_repo_slug(repo_flag)
+                local_root = unwrap.find_repo_root(folder)
+                local_slug = _extract_origin_repo_slug(local_root) if local_root else ""
+                if not target_slug or not local_slug or local_slug != target_slug:
+                    return (
+                        "ask",
+                        f"`gh pr merge` targets `{repo_flag}` from outside a matching local repository checkout. "
+                        f"Run `python {_VALIDATED_MERGE_SCRIPT} <PR> --repo {repo_flag}` or confirm here to merge manually.",
+                    )
             continue
 
         if t[idx] != "api":
@@ -441,7 +550,9 @@ def _check_github_writes(command, config=None, cwd=""):
         method = None
         endpoint = ""
         branch_fields = []
+        field_values = []
         has_write_flag = False
+        has_input_flag = False
         k = 0
         while k < len(args):
             a = args[k]
@@ -463,6 +574,7 @@ def _check_github_writes(command, config=None, cwd=""):
             if a in _GH_API_FIELD_FLAGS and k + 1 < len(args):
                 has_write_flag = True
                 val = args[k + 1]
+                field_values.append(val)
                 if val.startswith("branch="):
                     branch_fields.append(val.split("=", 1)[1])
                 k += 2
@@ -470,6 +582,7 @@ def _check_github_writes(command, config=None, cwd=""):
             if a.startswith(("-f", "-F")) and len(a) > 2:
                 has_write_flag = True
                 val = a[2:]
+                field_values.append(val)
                 if val.startswith("branch="):
                     branch_fields.append(val.split("=", 1)[1])
                 k += 1
@@ -477,16 +590,19 @@ def _check_github_writes(command, config=None, cwd=""):
             if a.startswith(("--field=", "--raw-field=")):
                 has_write_flag = True
                 val = a.split("=", 1)[1]
+                field_values.append(val)
                 if val.startswith("branch="):
                     branch_fields.append(val.split("=", 1)[1])
                 k += 1
                 continue
             if a == "--input" and k + 1 < len(args):
                 has_write_flag = True
+                has_input_flag = True
                 k += 2
                 continue
             if a.startswith("--input="):
                 has_write_flag = True
+                has_input_flag = True
                 k += 1
                 continue
             if a in _GH_API_VAL_FLAGS and k + 1 < len(args):
@@ -495,16 +611,29 @@ def _check_github_writes(command, config=None, cwd=""):
             if a.startswith("-"):
                 k += 1
                 continue
-            if not endpoint and "/" in a and "=" not in a:
+            if not endpoint and (("/" in a and "=" not in a) or a.lstrip("/").lower() == "graphql"):
                 endpoint = a
             elif a.startswith("branch="):
                 branch_fields.append(a.split("=", 1)[1])
+                field_values.append(a)
+            elif "=" in a:
+                field_values.append(a)
             k += 1
 
         if method is None and has_write_flag:
             method = "POST"
         if method not in _GH_WRITE_METHODS:
             continue
+        if endpoint.lstrip("/").lower() == "graphql":
+            if has_input_flag or any(
+                bool(re.match(r"^query\s*=\s*@", fv, re.I)) or bool(_GRAPHQL_MERGE_MUTATION_RE.search(fv))
+                for fv in field_values
+            ):
+                return (
+                    "ask",
+                    "This GitHub GraphQL API call may merge or enable auto-merge on a pull request. "
+                    "It needs a person's yes in this conversation.",
+                )
         for pattern, what in _GH_PROTECTED_API:
             if pattern.search(endpoint):
                 return ("ask", f"This GitHub API call {what}, which skips review. It needs a person's yes in "
@@ -522,6 +651,46 @@ def _check_github_writes(command, config=None, cwd=""):
                                "`branch=<name>`, so it writes straight to the default branch. It needs a person's "
                                "yes in this conversation.")
     return None, ""
+
+
+def _check_validated_merge_invocation(command):
+    """Enforce flag rules on `validated_merge.py` calls (`--admin` -> deny, `--owner-approved` -> ask)."""
+    pending_ask = (None, "")
+    for seg, next_op in unwrap.iter_expanded_segments(command):
+        tokens = unwrap.strip_command_prefixes(unwrap.tokenize_cmd(seg))
+        if not tokens:
+            continue
+        head = unwrap.basename_lower(tokens[0])
+        if head in unwrap.NON_WRAPPER_TEXT_HEADS and next_op != "|":
+            continue
+        if not unwrap._is_python_bin(head):
+            continue
+        i = 1
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("-W", "-X") and i + 1 < len(tokens):
+                i += 2
+                continue
+            if tok in ("-c", "-m") or (re.fullmatch(r"-[A-Za-z]+", tok) and ("c" in tok[1:] or "m" in tok[1:])):
+                break
+            if tok.startswith("-"):
+                i += 1
+                continue
+            if unwrap.basename_lower(tok) == "validated_merge.py":
+                rest = tokens[i + 1 :]
+                if any(a == "--admin" or a.startswith("--admin") for a in rest):
+                    return (
+                        "deny",
+                        "Blocked: `validated_merge.py` never permits `--admin` branch-protection bypass.",
+                    )
+                if any(a == "--owner-approved" or a.startswith("--owner") for a in rest) and not pending_ask[0]:
+                    pending_ask = (
+                        "ask",
+                        "Running `validated_merge.py --owner-approved` merges changes touching owner-gated paths "
+                        "(guards, hooks, workflows, or `.claude/harness.md`). Confirm only if the owner approved this merge.",
+                    )
+            break
+    return pending_ask
 
 
 _RANK = {None: 0, "ask": 1, "deny": 2}
@@ -609,6 +778,7 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
         verdict = _pick_stricter(verdict, unwrap.check_gh_auth_switch(cmd))
         verdict = _pick_stricter(verdict, unwrap.check_assistant_cli_safety(cmd))
         verdict = _pick_stricter(verdict, _check_github_writes(cmd, cfg, cwd))
+        verdict = _pick_stricter(verdict, _check_validated_merge_invocation(cmd))
         verdict = _pick_stricter(
             verdict,
             unwrap.check_destructive_and_protected(
