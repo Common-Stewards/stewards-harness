@@ -3221,6 +3221,8 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
     ]
     env = {}
     aliases = {}
+    handled_call_funcs = set()
+    alias_rhs_nodes = set()
     verdict = [None, ""]
 
     def _record(v):
@@ -3299,6 +3301,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                         aliases.pop(tgt.id, None)
                     elif rhs_dotted:
                         aliases[tgt.id] = rhs_dotted
+                        alias_rhs_nodes.add(node.value)
                         env.pop(tgt.id, None)
                     else:
                         env.pop(tgt.id, None)
@@ -3465,9 +3468,11 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 else:
                     _record(check_write_targets("python", list(all_lits)))
             elif cname in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir", "rmtree", "remove", "unlink", "rmdir"):
+                handled_call_funcs.add(node.func)
                 tgts = _resolve_arg_list(_ast_arg(node, 0, "path"))
                 _record(_check_delete_targets(tgts, "python", cwd, config, raw_original_command, branch_of=branch_of))
             elif cname in ("shutil.move", "os.rename", "os.replace", "move", "rename", "replace"):
+                handled_call_funcs.add(node.func)
                 src_node = _ast_arg(node, 0, "src")
                 dst_node = _ast_arg(node, 1, "dst")
                 if src_node is not None and dst_node is not None:
@@ -3515,6 +3520,23 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 return
 
     _visit(tree)
+    # Conservatively check indirect references to destructive/move callables (e.g., map(os.remove, [...]))
+    if verdict[0] != "deny":
+        unhandled_del = False
+        unhandled_move = False
+        for n in ast.walk(tree):
+            if n in handled_call_funcs or n in alias_rhs_nodes:
+                continue
+            if isinstance(n, (ast.Name, ast.Attribute)):
+                dn = _ast_dotted_name(n, aliases=aliases)
+                if dn in ("shutil.rmtree", "os.remove", "os.unlink", "os.rmdir"):
+                    unhandled_del = True
+                elif dn in ("shutil.move", "os.rename", "os.replace"):
+                    unhandled_move = True
+        if unhandled_del:
+            _record(_check_delete_targets(all_lits, "python", cwd, config, raw_original_command, branch_of=branch_of))
+        if unhandled_move and verdict[0] != "deny":
+            _record(_check_move_pair(all_lits, "", "inline `python`", cwd, config, raw_original_command, branch_of=branch_of))
     return True, (verdict[0], verdict[1])
 
 
