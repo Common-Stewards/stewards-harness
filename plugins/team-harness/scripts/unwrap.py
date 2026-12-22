@@ -2809,13 +2809,17 @@ def _extract_snippet_assignments(code):
             continue
         var_name = m_pa.group(1)
         is_path_ctor = "Path" in m_pa.group(2)
+        base_map = _var_map_before(assigns, pos)
         parts = []
         for raw_arg in _split_top_level_args(arg_str):
             m_lit = _PURE_STR_LIT_RE.match(raw_arg)
-            if not m_lit:
+            if m_lit:
+                parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
+            elif raw_arg.strip() in base_map:
+                parts.append(base_map[raw_arg.strip()][-1].rstrip("/\\"))
+            else:
                 parts = []
                 break
-            parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
         if parts:
             close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
             if is_path_ctor:

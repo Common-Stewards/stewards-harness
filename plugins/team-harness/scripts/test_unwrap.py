@@ -716,6 +716,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"from os import rename; rename('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
             "node -e \"const p = '.claude/harness.md'; require('fs').writeFileSync(p, 'x')\"",
             "node -e \"const path = require('path'); const p = path.join('.claude', 'settings.json'); require('fs').writeFileSync(p, '{}')\"",
+            "node -e \"const fs = require('fs'); const path = require('path'); const dir = '.claude'; const p = path.join(dir, 'settings.json'); fs.writeFileSync(p, '{}')\"",
             # Variable-based local delete + reassigned variable Windows system move -> ask (not false deny)
             "python -c \"import os, shutil; p = 'tmp.txt'; os.remove(p); p = 'C:/Windows/win.ini'; shutil.move(p, 'C:/tmp/win.ini')\"",
             # Moving/copying an ordinary file into a directory destination checks <dest>/<basename(src)>
