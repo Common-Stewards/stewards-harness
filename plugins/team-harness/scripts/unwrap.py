@@ -3549,10 +3549,12 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     fs_move_open_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\("
     )
-    py_open_re = re.compile(r"(?:(?<!\.)|\bio\.)\bopen\s*\(")
+    open_call_re = re.compile(r"\bopen(?:Sync)?\s*\(")
     path_write_re = re.compile(r"\bPath\s*\(")
     path_chain_method_re = re.compile(r"\s*\.\s*(write_text|write_bytes|open|rename|replace|unlink|rmdir)\s*\(")
-    js_write_re = re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(")
+    js_write_re = re.compile(
+        r"(?:\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)|\b(?:File|IO)\.write)\s*\("
+    )
     copy_open_re = re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(")
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
     pending_ask = (None, "")
@@ -3589,15 +3591,6 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 continue
         all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         assigns = _extract_snippet_assignments(code)
-
-        # Python open(..., 'w'|'a'|'x'|'r+'|mode='w')
-        for pos, arg_str in _iter_call_args(code, py_open_re):
-            call_args = _split_top_level_args(arg_str)
-            if not call_args or not _is_writable_open_mode(call_args, lit_re, positional_index=1):
-                continue
-            v_w = _check_write_targets(lang, _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
-            if v_w[0] == "deny":
-                return v_w
 
         # Python Path(...)[ / '...'].write_text/write_bytes/open/rename/replace/unlink/rmdir
         path_handled_method_positions = set()
@@ -3639,6 +3632,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if v_w[0] == "deny":
                     return v_w
             elif method_name == "open":
+                path_handled_method_positions.add(m_vm.start(2))
                 if _is_writable_open_mode(method_args, lit_re, positional_index=0):
                     v_w = _check_write_targets(lang, recv_targets)
                     if v_w[0] == "deny":
@@ -3685,6 +3679,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if v_w[0] == "deny":
                     return v_w
             elif method_name == "open":
+                path_handled_method_positions.add(m_vm.start(2))
                 if _is_writable_open_mode(method_args, lit_re, positional_index=0):
                     v_w = _check_write_targets(lang, recv_targets)
                     if v_w[0] == "deny":
@@ -3711,7 +3706,18 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     if v_m[0] == "ask" and not pending_ask[0]:
                         pending_ask = v_m
 
-        # Node fs.writeFile / writeFileSync / appendFile / appendFileSync
+        # open / io.open / File.open / IO.open / fs.open / fs.openSync(..., 'w'|'a'|'x'|'r+'|mode='w')
+        for pos, arg_str in _iter_call_args(code, open_call_re):
+            if any(abs(pos - mp) <= 1 for mp in path_handled_method_positions):
+                continue
+            call_args = _split_top_level_args(arg_str)
+            if not call_args or not _is_writable_open_mode(call_args, lit_re, positional_index=1):
+                continue
+            v_w = _check_write_targets(lang, _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
+            if v_w[0] == "deny":
+                return v_w
+
+        # Node fs.writeFile / writeFileSync / appendFile / appendFileSync and Ruby File.write / IO.write
         for pos, arg_str in _iter_call_args(code, js_write_re):
             call_args = _split_top_level_args(arg_str)
             v_w = _check_write_targets(

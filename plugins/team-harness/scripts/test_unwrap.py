@@ -833,6 +833,21 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             self.assertIsNone(run_shell(safe)[0], safe)
 
 
+    def test_non_python_open_and_write_snippets(self):
+        for cmd in (
+            "ruby -e \"File.open('~/.ssh/config', 'w') { |f| f.write('x') }\"",
+            "ruby -e \"File.write('~/.ssh/config', 'x')\"",
+            "node -e \"fs.openSync('~/.ssh/config', 'w')\"",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+        self.assertEqual(
+            run_shell("ruby -e \"File.open('.claude/settings.json', 'w') { |f| f.write('{}') }\"")[0],
+            "ask",
+        )
+        self.assertIsNone(
+            run_shell("ruby -e \"File.open('~/.ssh/config', 'r') { |f| puts f.read }\"")[0]
+        )
+
     def test_python_39_syntax_compat(self):
         import ast
 
