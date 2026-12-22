@@ -2974,7 +2974,9 @@ def _ast_eval_path(node, env):
         lv, lp = _ast_eval_path(node.left, env)
         rv, rp = _ast_eval_path(node.right, env)
         if lv is not None and rv is not None and (lp or rp):
-            return f"{lv.rstrip('/\\\\')}/{rv.lstrip('/\\\\')}", True
+            left_clean = lv.rstrip("/\\")
+            right_clean = rv.lstrip("/\\")
+            return f"{left_clean}/{right_clean}", True
         return None, bool(lp or rp)
     if isinstance(node, ast.Call):
         cname = _ast_dotted_name(node.func)

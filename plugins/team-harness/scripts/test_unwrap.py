@@ -769,5 +769,14 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             self.assertIsNone(run_shell(safe)[0], safe)
 
 
+    def test_python_39_syntax_compat(self):
+        import ast
+
+        scripts_dir = Path(__file__).parent
+        for name in ("unwrap.py", "guard_actions.py", "check_python_env.py"):
+            src = (scripts_dir / name).read_text(encoding="utf-8")
+            ast.parse(src, filename=name, feature_version=(3, 9))
+
+
 if __name__ == "__main__":
     unittest.main()
