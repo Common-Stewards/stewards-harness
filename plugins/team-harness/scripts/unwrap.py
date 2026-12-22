@@ -3193,6 +3193,13 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         val, _ = _ast_eval_path(arg_node, env, aliases=aliases, cwd=cwd)
         return [val] if val else list(all_lits)
 
+    def _invalidate_targets(target_node):
+        if target_node is None:
+            return
+        for sub in ast.walk(target_node):
+            if isinstance(sub, ast.Name):
+                env.pop(sub.id, None)
+
     def _visit(node):
         if verdict[0] == "deny":
             return
@@ -3221,7 +3228,71 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                         env[tgt.id] = (val, is_p)
                     else:
                         env.pop(tgt.id, None)
+                else:
+                    _invalidate_targets(tgt)
             return
+        if isinstance(node, ast.AnnAssign):
+            if node.value is not None:
+                _visit(node.value)
+                val, is_p = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
+                if isinstance(node.target, ast.Name) and (val is not None or is_p):
+                    env[node.target.id] = (val, is_p)
+                else:
+                    _invalidate_targets(node.target)
+            else:
+                _invalidate_targets(node.target)
+            return
+        if isinstance(node, ast.AugAssign):
+            _visit(node.value)
+            _invalidate_targets(node.target)
+            return
+        if isinstance(node, ast.NamedExpr):
+            _visit(node.value)
+            val, is_p = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
+            if isinstance(node.target, ast.Name) and (val is not None or is_p):
+                env[node.target.id] = (val, is_p)
+            else:
+                _invalidate_targets(node.target)
+            return
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            _visit(node.iter)
+            _invalidate_targets(node.target)
+            for stmt in node.body:
+                _visit(stmt)
+            for stmt in node.orelse:
+                _visit(stmt)
+            return
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                _visit(item.context_expr)
+                _invalidate_targets(item.optional_vars)
+            for stmt in node.body:
+                _visit(stmt)
+            return
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            for gen in node.generators:
+                _visit(gen)
+            if isinstance(node, ast.DictComp):
+                _visit(node.key)
+                _visit(node.value)
+            else:
+                _visit(node.elt)
+            return
+        if isinstance(node, ast.comprehension):
+            _visit(node.iter)
+            _invalidate_targets(node.target)
+            for cond in node.ifs:
+                _visit(cond)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
+                env.pop(arg.arg, None)
+            if node.args.vararg:
+                env.pop(node.args.vararg.arg, None)
+            if node.args.kwarg:
+                env.pop(node.args.kwarg.arg, None)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            env.pop(node.name, None)
         if isinstance(node, ast.Call):
             _visit(node.func)
             for a in node.args:
