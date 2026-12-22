@@ -296,6 +296,26 @@ def parse_merge_policy(text):
     return mode, owner_paths
 
 
+def parse_max_diff_bytes(text, default=120_000, min_bytes=10_000, hard_cap=500_000):
+    """Parse optional `Max auto-merge diff:` byte limit from `.claude/harness.md`, clamped to `[min_bytes, hard_cap]`."""
+    if not text:
+        return default
+    m = re.search(
+        r"Max\s+auto-merge\s+diff[*_` \t]*:[*_` \t]*(\d+)\s*(kb|k|mb|m|bytes|b)?\b",
+        text,
+        re.I,
+    )
+    if not m:
+        return default
+    val = int(m.group(1))
+    unit = (m.group(2) or "b").lower()
+    if unit in ("kb", "k"):
+        val *= 1_000
+    elif unit in ("mb", "m"):
+        val *= 1_000_000
+    return max(min_bytes, min(hard_cap, val))
+
+
 def matches_owner_gated_path(file_path, patterns):
     """True when repo-relative `file_path` matches any prefix or glob in `patterns`."""
     if not file_path or not patterns:

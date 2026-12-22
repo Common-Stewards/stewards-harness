@@ -2,6 +2,19 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.1
+
+Added dynamic risk-tiered cross-model validator routing, Gemini CLI validation for Claude-authored PRs, quota round caps, bounded local telemetry, and configurable diff caps in `team-harness` (`validated_merge.py`, `unwrap.py`). Other plugins are unchanged.
+
+- **Dynamic validator routing (`validated_merge.py`):**
+  - Default independent validators are now `claude` (for Gemini/Antigravity/Codex/unknown authors) and `gemini` (`--approval-mode plan --extensions none --output-format json`, for Claude-authored PRs), enforcing model-family separation (`antigravity` and `gemini` share the `gemini` family). `codex` is now opt-in only via `--validator codex` to protect lower-tier Codex quotas.
+  - Added deterministic risk-tiered model selection for `claude`: routine PRs start on `--model sonnet` and automatically escalate once to `--model opus` when Sonnet flags `escalate: true`, `confidence: "low"`, or `verdict: "NEEDS_OWNER"`; high-risk PRs (owner-gated paths, diff >= 50KB, or > 10 files) start directly on `--model opus`. Added `--validator-model` override.
+  - Hardened verdict schema validation to require `confidence` and `escalate` fields and reject inconsistent `READY` verdicts carrying non-empty `blockers`.
+- **Quota protection, bounded local telemetry, & configurable diff cap (`validated_merge.py`, `unwrap.py`):**
+  - Added `--max-rounds` (default `3` automated validation passes per PR within 2 hours; exits `2` `MAX_VALIDATION_ROUNDS_EXCEEDED` without spending extra quota unless `--owner-approved`).
+  - Added compact metadata-only local telemetry at `${CLAUDE_CONFIG_DIR}/merge-telemetry.jsonl` (never committed to repos, zero free text/secrets), strictly rotated to `<= 500` lines and `<= 256 KB`.
+  - Added `unwrap.parse_max_diff_bytes()` supporting optional base-branch `.claude/harness.md` `Max auto-merge diff:` overrides (default `120KB`, clamped to `10KB`–`500KB`).
+
 ## 0.8.0
 
 Added the `x-bookmark-review` skill to `team-harness` for structured social-bookmark intake reviews (other plugins and hooks unchanged).

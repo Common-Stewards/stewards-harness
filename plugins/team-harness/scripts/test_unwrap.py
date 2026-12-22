@@ -1027,6 +1027,10 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
         self.assertEqual(unwrap.parse_merge_policy("- **Mode:** `owner-only`\n")[0], "owner-only")
         self.assertEqual(unwrap.parse_merge_policy("- **May merge without the owner:** nothing.\n")[0], "owner-only")
         self.assertEqual(unwrap.parse_merge_policy("# Empty profile\n"), ("", []))
+        self.assertEqual(unwrap.parse_max_diff_bytes("- **Max auto-merge diff:** `200KB`\n"), 200_000)
+        self.assertEqual(unwrap.parse_max_diff_bytes("- **Max auto-merge diff:** `2MB`\n"), 500_000)
+        self.assertEqual(unwrap.parse_max_diff_bytes("- **Max auto-merge diff:** `500`\n"), 10_000)
+        self.assertEqual(unwrap.parse_max_diff_bytes("- **Max auto-merge diff:** `<optional, default 120KB>`\n"), 120_000)
 
         self.assertTrue(unwrap.matches_owner_gated_path("plugins/team-harness/hooks/hooks.json", ["plugins/*/hooks/"]))
         self.assertTrue(unwrap.matches_owner_gated_path(".claude/settings.custom.json", [".claude/settings*.json"]))

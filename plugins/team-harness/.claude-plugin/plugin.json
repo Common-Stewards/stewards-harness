@@ -1,7 +1,7 @@
 {
   "name": "team-harness",
   "displayName": "Team Harness",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "license": "Apache-2.0",
   "description": "Shared workflow skills (wrap-up, review-change, triage-prs, lead-project, improve-harness, check-skills, local-llm, x-bookmark-review), architecture-convergence template, fresh-eyes reviewer agent, validated auto-merge gatekeeper, SessionStart Python/guard.json diagnostics, and Windows-hardened PreToolUse action guard.",
   "author": {
