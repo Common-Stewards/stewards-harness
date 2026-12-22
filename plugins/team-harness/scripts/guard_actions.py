@@ -678,12 +678,12 @@ def _check_validated_merge_invocation(command):
                 continue
             if unwrap.basename_lower(tok) == "validated_merge.py":
                 rest = tokens[i + 1 :]
-                if "--admin" in rest or any(a.startswith("--admin=") for a in rest):
+                if any(a == "--admin" or a.startswith("--admin") for a in rest):
                     return (
                         "deny",
                         "Blocked: `validated_merge.py` never permits `--admin` branch-protection bypass.",
                     )
-                if "--owner-approved" in rest and not pending_ask[0]:
+                if any(a == "--owner-approved" or a.startswith("--owner") for a in rest) and not pending_ask[0]:
                     pending_ask = (
                         "ask",
                         "Running `validated_merge.py --owner-approved` merges changes touching owner-gated paths "

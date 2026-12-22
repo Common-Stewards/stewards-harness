@@ -1116,6 +1116,10 @@ class UnifiedGuards061Tests(unittest.TestCase):
             "ask",
         )
         self.assertEqual(
+            guard.shell_decision("python plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo --owner", "C:/nonexistent/repo", config=cfg_auto)[0],
+            "ask",
+        )
+        self.assertEqual(
             guard.shell_decision("python -W ignore plugins/team-harness/scripts/validated_merge.py 9 --repo example-org/example-repo --admin", "C:/nonexistent/repo", config=cfg_auto)[0],
             "deny",
         )

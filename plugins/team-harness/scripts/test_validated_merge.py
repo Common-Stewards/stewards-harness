@@ -261,11 +261,20 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertEqual(res_retry["exit_code"], 0)
 
     def test_lockfile_omission_and_diff_size_limits(self):
-        huge_lock = "diff --git a/package-lock.json b/package-lock.json\n" + ("+line\n" * 30_000)
+        huge_lock = (
+            "diff --git a/package-lock.json b/package-lock.json\n"
+            "+  \"resolved\": \"https://registry.example.test/pkg-1.0.0.tgz\",\n"
+            + ("+line\n" * 30_000)
+        )
         res_lock, calls = self._run_with_mocks(["9", "--repo", "example-org/example-repo"], diff_stdout=huge_lock)
         self.assertEqual(res_lock["exit_code"], 0)
         val_call = next(c for c in calls if "--output-last-message" in c["cmd"])
-        self.assertIn("[lockfile omitted: 30000 lines]", val_call["input"])
+        self.assertIn("[lockfile omitted: 30001 lines]", val_call["input"])
+        self.assertIn("https://registry.example.test/pkg-1.0.0.tgz", val_call["input"])
+
+        # Abbreviated --owner flag must be rejected (allow_abbrev=False)
+        with self.assertRaises(SystemExit):
+            vm.parse_args(["9", "--repo", "example-org/example-repo", "--owner"])
 
         # Renaming evil.py -> package-lock.json MUST NOT be omitted
         rename_diff = "diff --git a/evil.py b/package-lock.json\n" + ("+x = 1\n" * 25_000)

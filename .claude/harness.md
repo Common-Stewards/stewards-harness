@@ -23,7 +23,7 @@ Common Stewards repository maintainer. Routine changes may merge automatically v
 ## Merge policy
 
 - **Mode:** `validated-auto`
-- **Owner-gated paths:** `.github/workflows/`, `.claude/harness.md`, `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-paths.json`, `.mcp.json`, `plugins/team-harness/scripts/`, `plugins/*/hooks/`
+- **Owner-gated paths:** `.github/workflows/`, `.claude/harness.md`, `.claude/settings*.json`, `.claude/hooks/`, `.claude/guard-paths.json`, `.mcp.json`, `plugins/team-harness/scripts/`, `plugins/skill-shell-guard/scripts/`, `plugins/*/hooks/`, `scripts/`
 - **May merge without the owner once required CI checks and independent cross-model review pass:** code, skills, agents, templates, tests, docs, data
 - **Always waits for the owner:** owner-gated paths (require explicit owner approval in chat after cross-model verification), live production deploys, external sends/publishes, making repositories public
 - **Closing pull requests, deleting branches or worktrees:** allowed after merge; owner approval required to close unmerged PRs

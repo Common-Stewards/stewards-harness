@@ -198,11 +198,28 @@ def _parse_diff_git_paths(header_line):
     return "", ""
 
 
+_LOCKFILE_URL_LINE_RE = re.compile(
+    r"(?:https?://|git\+|ssh://|file:|github:|\"resolved\"\s*:|\"tarball\"\s*:|\bsource\s*=)",
+    re.I,
+)
+_STANDARD_REGISTRY_RE = re.compile(
+    r"https://(?:registry\.npmjs\.org|registry\.yarnpkg\.com|pypi\.org|files\.pythonhosted\.org|"
+    r"crates\.io|static\.crates\.io|index\.crates\.io)/",
+    re.I,
+)
+_MAX_LOCKFILE_STD_URL_LINES = 20
+_MAX_LOCKFILE_NONSTD_URL_LINES = 80
+
+
 def omit_lockfile_diffs(diff_text):
-    """Replace allowlisted non-executable lockfile hunk bodies with one-line summaries.
+    """Replace allowlisted lockfile bodies with a summary while preserving added source/URL lines.
 
     Both old (`a_path`) and new (`b_path`) basenames must match `LOCKFILE_BASENAMES`,
-    so renaming an executable file into a lockfile name is never omitted.
+    so renaming an executable file into a lockfile name is never omitted. Any added
+    lines mentioning URLs, git/file/tarball sources, or `resolved` fields are preserved
+    (prioritizing non-standard registries/sources first) so the independent reviewer can
+    audit supply-chain changes; lockfiles with > 80 non-standard source additions are not
+    omitted.
     """
     if not diff_text:
         return ""
@@ -231,7 +248,31 @@ def omit_lockfile_diffs(diff_text):
                 and os.path.basename(b_path) in LOCKFILE_BASENAMES
             ):
                 omitted_count = max(0, len(sec) - 1)
-                out_parts.append(f"{header}\n[lockfile omitted: {omitted_count} lines]\n")
+                nonstd_urls = []
+                std_urls = []
+                for raw_ln in sec[1:]:
+                    if raw_ln.startswith("+") and not raw_ln.startswith("+++") and _LOCKFILE_URL_LINE_RE.search(raw_ln):
+                        cleaned = raw_ln.rstrip("\r\n")
+                        if _STANDARD_REGISTRY_RE.search(cleaned):
+                            if cleaned not in std_urls:
+                                std_urls.append(cleaned)
+                        else:
+                            if cleaned not in nonstd_urls:
+                                nonstd_urls.append(cleaned)
+                if len(nonstd_urls) > _MAX_LOCKFILE_NONSTD_URL_LINES:
+                    out_parts.append("".join(sec))
+                    continue
+                block = f"{header}\n[lockfile omitted: {omitted_count} lines]\n"
+                if nonstd_urls:
+                    block += "[lockfile non-standard source/URL additions preserved for supply-chain review:]\n"
+                    block += "\n".join(nonstd_urls) + "\n"
+                if std_urls:
+                    shown_std = std_urls[:_MAX_LOCKFILE_STD_URL_LINES]
+                    block += "[lockfile standard registry URL additions (sample):]\n"
+                    block += "\n".join(shown_std) + "\n"
+                    if len(std_urls) > _MAX_LOCKFILE_STD_URL_LINES:
+                        block += f"[... {len(std_urls) - _MAX_LOCKFILE_STD_URL_LINES} more standard registry URLs omitted]\n"
+                out_parts.append(block)
                 continue
         out_parts.append("".join(sec))
     return "".join(out_parts)
@@ -1002,7 +1043,8 @@ def run_gatekeeper(args):
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Validated auto-merge gatekeeper (CI + independent cross-model review + atomic squash-merge)."
+        description="Validated auto-merge gatekeeper (CI + independent cross-model review + atomic squash-merge).",
+        allow_abbrev=False,
     )
     parser.add_argument("pr", type=int, help="Pull request number.")
     parser.add_argument("--repo", required=True, help="Target repository in OWNER/REPO format.")
