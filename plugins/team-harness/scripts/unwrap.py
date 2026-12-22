@@ -2851,8 +2851,8 @@ def _extract_snippet_assignments(code):
             m_lit = _PURE_STR_LIT_RE.match(raw_arg)
             if m_lit:
                 parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
-            elif raw_arg.strip() in base_map:
-                parts.append(base_map[raw_arg.strip()][-1].rstrip("/\\"))
+            elif raw_arg.strip() in base_map and len(base_map[raw_arg.strip()]) == 1:
+                parts.append(base_map[raw_arg.strip()][0].rstrip("/\\"))
             else:
                 parts = []
                 break
@@ -2869,9 +2869,9 @@ def _extract_snippet_assignments(code):
     for m in _VAR_SLASH_ASSIGN_RE.finditer(code):
         lhs, rhs_var, lit = m.group(1), m.group(2), (m.group(3) or m.group(4)).strip("/\\")
         base_map, base_paths = _var_state_before(assigns + extra_assigns, m.start())
-        if rhs_var in base_paths and lit:
+        if rhs_var in base_paths and rhs_var in base_map and len(base_map[rhs_var]) == 1 and lit:
             tail, _ = _consume_path_slash_parts(code, m.end())
-            joined = _join_path_parts([base_map[rhs_var][-1], lit] + tail)
+            joined = _join_path_parts([base_map[rhs_var][0], lit] + tail)
             extra_assigns.append((m.start(), lhs, joined, True))
             known_positions.add((lhs, m.start()))
     if extra_assigns:
@@ -3023,8 +3023,8 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
                 slash_parts.extend(s_lits)
             else:
                 s_id = seg.strip().strip("()")
-                if s_id in var_map:
-                    slash_parts.append(var_map[s_id][-1])
+                if s_id in var_map and len(var_map[s_id]) == 1:
+                    slash_parts.append(var_map[s_id][0])
         if len(slash_parts) >= 2:
             resolved.append(_join_path_parts(slash_parts))
     return resolved if resolved else list(all_lits)
