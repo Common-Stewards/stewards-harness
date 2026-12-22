@@ -3222,12 +3222,18 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         if isinstance(node, ast.Assign):
             _visit(node.value)
             val, is_p = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
+            rhs_dotted = _ast_dotted_name(node.value, aliases=aliases) if (val is None and not is_p) else ""
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
                     if val is not None or is_p:
                         env[tgt.id] = (val, is_p)
+                        aliases.pop(tgt.id, None)
+                    elif rhs_dotted:
+                        aliases[tgt.id] = rhs_dotted
+                        env.pop(tgt.id, None)
                     else:
                         env.pop(tgt.id, None)
+                        aliases.pop(tgt.id, None)
                 else:
                     _invalidate_targets(tgt)
             return
