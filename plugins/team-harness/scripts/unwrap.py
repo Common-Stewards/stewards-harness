@@ -363,7 +363,7 @@ def load_guard_config(cwd, config_dir=None, volume_labels=None):
                             for cand in norm_real_paths(str(raw_prefix)):
                                 if cand:
                                     cfg.lane_roots[cand] = ln
-                if "noAccessPaths" in data and data.get("noAccessPaths") is not None:
+                if "noAccessPaths" in data:
                     raw_nap = data.get("noAccessPaths")
                     if not isinstance(raw_nap, list):
                         cfg.config_error = f"Invalid noAccessPaths in {guard_json}: expected JSON array"
@@ -2044,6 +2044,28 @@ def classify_repo_steering_path(raw_target, cwd, cfg):
     return best_tier, best_area, eff_root_fs
 
 
+_DEFAULT_PROTECTED_BRANCHES = {"main", "master"}
+
+
+def should_ask_steering_path(raw_target, cwd, cfg, branch_of=None):
+    """Return (tier, area) when modifying `raw_target` should prompt (`ask`), else ('', '').
+
+    `always_ask` execution/policy files always prompt. `branch_prose` files prompt when not inside
+    a linked git worktree and the target repo's current branch is detached/unknown or protected.
+    """
+    tier, area, eff_root_fs = classify_repo_steering_path(raw_target, cwd, cfg)
+    if tier == "always_ask":
+        return tier, area
+    if tier == "branch_prose":
+        protected_branches = _DEFAULT_PROTECTED_BRANCHES | (set(cfg.protected_branches) if cfg else set())
+        is_wt = _is_git_worktree(eff_root_fs, cfg) if eff_root_fs else False
+        if not is_wt:
+            br = branch_of(eff_root_fs) if branch_of is not None else _read_git_head_branch(eff_root_fs)
+            if not br or br in protected_branches:
+                return tier, area
+    return "", ""
+
+
 def _strict_cred_label(target_norm, config_dir=None):
     """Check an already-normalized path against ~/.ssh, ~/.codex*, ~/.grokbot*, ~/.claude*, ~/.gemini/config, and active CLAUDE_CONFIG_DIR."""
     if not target_norm:
@@ -2268,8 +2290,14 @@ def _check_delete_targets(targets, head, folder, config, raw_for_override):
     return pending_ask
 
 
-def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
-    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or repo execution/policy files; allow on protected volumes/paths."""
+def _steering_ask_message(tier, area, verb_desc):
+    if tier == "branch_prose":
+        return f"{verb_desc} `{area}` on a protected or detached primary branch modifies agent instructions and needs a person's yes."
+    return f"{verb_desc} `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes."
+
+
+def _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=None):
+    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or guarded steering files; allow on protected volumes/paths."""
     pending_ask = (None, "")
     for src in sources:
         kind, label, _ = _match_protected_target(src, folder, config)
@@ -2282,12 +2310,9 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
                     )
             else:
                 return "deny", f"Blocked: `{head}` moves/renames from {label}."
-        tier, area, _ = classify_repo_steering_path(src, folder, config)
-        if tier == "always_ask" and not pending_ask[0]:
-            pending_ask = (
-                "ask",
-                f"`{head}` moves/renames repository execution, hook, or policy file `{area}` and needs a person's yes.",
-            )
+        tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
+        if tier and not pending_ask[0]:
+            pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
     if dest:
         kind, label, _ = _match_protected_target(dest, folder, config)
         if kind == "system":
@@ -2299,12 +2324,9 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
                     )
             else:
                 return "deny", f"Blocked: `{head}` destination targets {label}."
-        tier, area, _ = classify_repo_steering_path(dest, folder, config)
-        if tier == "always_ask" and not pending_ask[0]:
-            pending_ask = (
-                "ask",
-                f"`{head}` replaces repository execution, hook, or policy file `{area}` and needs a person's yes.",
-            )
+        tier, area = should_ask_steering_path(dest, folder, config, branch_of=branch_of)
+        if tier and not pending_ask[0]:
+            pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` replacing"))
     return pending_ask
 
 
@@ -2313,7 +2335,7 @@ def _is_remote_rclone_spec(target):
     return bool(re.match(r"^[A-Za-z0-9_.-]{2,}:", target))
 
 
-def check_destructive_and_protected(command, cwd, config, raw_original_command=None):
+def check_destructive_and_protected(command, cwd, config, raw_original_command=None, branch_of=None):
     """Return ('deny'|'ask'|None, reason) for destructive/move/write ops on system, credential, or protected targets."""
     raw_for_override = raw_original_command if raw_original_command is not None else command
     folder = to_windows(cwd)
@@ -2326,14 +2348,9 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             pending_ask = verdict
 
     def _check_shell_write_steering(tgt, verb_desc):
-        tier, area, _ = classify_repo_steering_path(tgt, folder, config)
-        if tier == "always_ask":
-            _record_ask(
-                (
-                    "ask",
-                    f"{verb_desc} `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes.",
-                )
-            )
+        tier, area = should_ask_steering_path(tgt, folder, config, branch_of=branch_of)
+        if tier:
+            _record_ask(("ask", _steering_ask_message(tier, area, verb_desc)))
 
     for seg, next_op in iter_expanded_segments(command):
         tokens = strip_command_prefixes(tokenize_cmd(seg))
@@ -2463,7 +2480,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 sources = args[:-1] if len(args) >= 2 else args
                 dest = args[-1] if len(args) >= 2 else ""
                 verdict = _check_move_pair(
-                    sources, dest, f"[IO.{io_type}]::Move", folder, config, raw_for_override
+                    sources, dest, f"[IO.{io_type}]::Move", folder, config, raw_for_override, branch_of=branch_of
                 )
                 if verdict[0] == "deny":
                     return verdict
@@ -2489,7 +2506,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         # Move / rename commands (allowed on protected volumes/paths; ask on Windows drive/system dirs; denied on credential, home, or POSIX roots)
         elif head in MOVE_HEADS:
             sources, dest = _extract_move_src_dst(head, tokens)
-            verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override)
+            verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=branch_of)
             if verdict[0] == "deny":
                 return verdict
             _record_ask(verdict)
@@ -2544,7 +2561,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 elif rsub == "move" and len(pos) >= 3:
                     src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
                     dst_l = "" if _is_remote_rclone_spec(pos[2]) else pos[2]
-                    verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override)
+                    verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override, branch_of=branch_of)
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
@@ -2594,7 +2611,52 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
     return pending_ask
 
 
-def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
+_PURE_STR_LIT_RE = re.compile(r"""^\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")\s*$""")
+
+
+def _split_top_level_args(arg_str):
+    """Split a call's argument string on top-level commas, respecting quotes and nested brackets."""
+    args = []
+    buf = []
+    depth = 0
+    quote = None
+    i = 0
+    n = len(arg_str)
+    while i < n:
+        ch = arg_str[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
+                buf.append(arg_str[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in ("'", '"'):
+                quote = ch
+                buf.append(ch)
+            elif ch in "([{":
+                depth += 1
+                buf.append(ch)
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                part = "".join(buf).strip()
+                if part:
+                    args.append(part)
+                buf = []
+            else:
+                buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", branch_of=None):
     """Inspect python/node/perl/ruby code for direct destructive FS, move, or strict-credential write calls."""
     fs_del_re = re.compile(
         r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink\s*\(|\brmdir\s*\(|"
@@ -2639,34 +2701,53 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
                             "ask",
                             f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
                         )
-                    tier, area, _ = classify_repo_steering_path(lit, cwd, config)
-                    if tier == "always_ask" and not pending_ask[0]:
-                        pending_ask = (
-                            "ask",
-                            f"Inline `{lang}` write modifies repository execution, hook, or policy file `{area}` and needs a person's yes.",
-                        )
+                    tier, area = should_ask_steering_path(lit, cwd, config, branch_of=branch_of)
+                    if tier and not pending_ask[0]:
+                        pending_ask = ("ask", _steering_ask_message(tier, area, f"Inline `{lang}` write to"))
         has_del = bool(fs_del_re.search(code))
         has_move = bool(fs_move_re.search(code))
         if not has_del and not has_move:
             continue
         all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         if has_del:
+            del_matches = list(fs_del_call_re.finditer(code))
             del_lits = []
-            for dm in fs_del_call_re.finditer(code):
-                del_lits.extend(a or b for a, b in lit_re.findall(dm.group(1)) if (a or b))
-            # If the delete call uses a variable (no inline literals in its parens), inspect all snippet literals conservatively.
-            check_del = del_lits if del_lits else all_lits
+            del_fallback = not del_matches
+            for dm in del_matches:
+                call_args = _split_top_level_args(dm.group(1))
+                if not call_args:
+                    del_fallback = True
+                    continue
+                m_lit = _PURE_STR_LIT_RE.match(call_args[0])
+                if m_lit:
+                    del_lits.append(m_lit.group(1) or m_lit.group(2))
+                else:
+                    del_fallback = True
+            check_del = all_lits if del_fallback else del_lits
             verdict = _check_delete_targets(check_del, lang, cwd, config, raw_original_command)
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:
                 pending_ask = verdict
         if has_move:
+            move_matches = list(fs_move_call_re.finditer(code))
             move_lits = []
-            for mm in fs_move_call_re.finditer(code):
-                move_lits.extend(a or b for a, b in lit_re.findall(mm.group(1)) if (a or b))
-            check_mv = move_lits if move_lits else all_lits
-            verdict = _check_move_pair(check_mv, "", f"inline `{lang}`", cwd, config, raw_original_command)
+            move_fallback = not move_matches
+            for mm in move_matches:
+                call_args = _split_top_level_args(mm.group(1))
+                if len(call_args) < 2:
+                    move_fallback = True
+                    continue
+                m0 = _PURE_STR_LIT_RE.match(call_args[0])
+                m1 = _PURE_STR_LIT_RE.match(call_args[1])
+                if m0 and m1:
+                    move_lits.extend([m0.group(1) or m0.group(2), m1.group(1) or m1.group(2)])
+                else:
+                    move_fallback = True
+            check_mv = all_lits if move_fallback else move_lits
+            verdict = _check_move_pair(
+                check_mv, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
+            )
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:

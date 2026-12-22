@@ -586,11 +586,15 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
         if verdict[0] == "deny":
             return verdict
 
+    steering_branch_of = branch_of if branch_of is not current_branch else None
+
     if interp_snippets:
         try:
             verdict = _pick_stricter(
                 verdict,
-                unwrap.check_interpreter_snippets(interp_snippets, cwd, cfg, raw_original_command=command),
+                unwrap.check_interpreter_snippets(
+                    interp_snippets, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+                ),
             )
         except Exception:
             pass
@@ -634,7 +638,9 @@ def _shell_decision_pass(command, cwd, branch_of, cfg):
         try:
             verdict = _pick_stricter(
                 verdict,
-                unwrap.check_destructive_and_protected(cmd, cwd, cfg, raw_original_command=command),
+                unwrap.check_destructive_and_protected(
+                    cmd, cwd, cfg, raw_original_command=command, branch_of=steering_branch_of
+                ),
             )
         except Exception:
             pass
@@ -764,7 +770,7 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None, branch_
         if active_scratch:
             continue
 
-        tier, area, eff_root_fs = unwrap.classify_repo_steering_path(raw_target, cwd, cfg)
+        tier, area = unwrap.should_ask_steering_path(raw_target, cwd, cfg, branch_of=branch_of)
         if tier == "always_ask":
             verdict = _pick_stricter(
                 verdict,
@@ -774,17 +780,13 @@ def file_edit_decision(tool_name, tool_input, cwd, cfg, config_dir=None, branch_
                 ),
             )
         elif tier == "branch_prose":
-            is_wt = unwrap._is_git_worktree(eff_root_fs, cfg) if eff_root_fs else False
-            if not is_wt:
-                br = branch_of(eff_root_fs) if branch_of is not None else unwrap._read_git_head_branch(eff_root_fs)
-                if not br or br in protected_branches:
-                    verdict = _pick_stricter(
-                        verdict,
-                        (
-                            "ask",
-                            f"Editing `{area}` on a protected or detached primary branch modifies agent instructions and needs a person's yes in this conversation.",
-                        ),
-                    )
+            verdict = _pick_stricter(
+                verdict,
+                (
+                    "ask",
+                    f"Editing `{area}` on a protected or detached primary branch modifies agent instructions and needs a person's yes in this conversation.",
+                ),
+            )
 
     return verdict
 
@@ -873,9 +875,10 @@ def _should_fail_closed(config_dir=None):
             data = json.load(f)
         if not isinstance(data, dict):
             return True
-        raw_nap = data.get("noAccessPaths")
-        if raw_nap is not None and (not isinstance(raw_nap, list) or len(raw_nap) > 0):
-            return True
+        if "noAccessPaths" in data:
+            raw_nap = data.get("noAccessPaths")
+            if not isinstance(raw_nap, list) or len(raw_nap) > 0:
+                return True
         if "allowedLanes" in data:
             return True
         return False

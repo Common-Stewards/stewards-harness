@@ -128,7 +128,7 @@ function hasStrictIsolationConfig(configDir = defaultConfigDir()) {
       return true;
     }
     if (
-      data.noAccessPaths != null &&
+      Object.prototype.hasOwnProperty.call(data, "noAccessPaths") &&
       (!Array.isArray(data.noAccessPaths) || data.noAccessPaths.length > 0)
     ) {
       return true;

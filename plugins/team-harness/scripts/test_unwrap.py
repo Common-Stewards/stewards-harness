@@ -640,6 +640,24 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
         # Appending to ~/.ssh/known_hosts prompts (`ask`) rather than hard-denying
         self.assertEqual(run_shell("ssh-keyscan github.com >> ~/.ssh/known_hosts")[0], "ask")
 
+        # Mixed literal + variable interpreter deletes/moves still catch variable targets
+        for cmd in (
+            "python -c \"import os, shutil; os.remove('tmp.txt'); p = '~/.ssh'; shutil.rmtree(p)\"",
+            "python -c \"import shutil; src = '~/.ssh/id_ed25519'; shutil.move(src, '/tmp/x')\"",
+            "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
+        ):
+            self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+
+        # Protected-branch shell/move/interpreter prose writes prompt (`ask`); feature branches pass
+        for prose_cmd in (
+            'echo "hi" > CLAUDE.md',
+            'mv draft.md CLAUDE.md',
+            "python -c \"open('AGENTS.md', 'w').write('x')\"",
+        ):
+            self.assertEqual(run_shell(prose_cmd, branch="main")[0], "ask", f"main: {prose_cmd}")
+            self.assertEqual(run_shell(prose_cmd, branch="")[0], "ask", f"detached: {prose_cmd}")
+            self.assertIsNone(run_shell(prose_cmd, branch="feat/docs")[0], f"feat: {prose_cmd}")
+
         # Read-only inspection (including reading ~/.codex and writing elsewhere) passes
         for safe in (
             "cat ~/.codex/config.toml",

@@ -977,17 +977,21 @@ class UnifiedGuards061Tests(unittest.TestCase):
             self.assertEqual(proc_strict.returncode, 0)
             self.assertEqual(json.loads(proc_strict.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
-            # Non-array malformed noAccessPaths also fails closed
-            (Path(td) / "guard.json").write_text(json.dumps({"noAccessPaths": 123}), encoding="utf-8")
-            proc_bad_nap = subprocess.run(
-                [node_bin, run_hook, "pre-tool-use"],
-                input=json.dumps({"tool_name": "Read", "tool_input": {}}),
-                capture_output=True,
-                text=True,
-                env=env_no_py,
-                timeout=15,
-            )
-            self.assertEqual(json.loads(proc_bad_nap.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+            # Non-array malformed noAccessPaths (including explicit null) fails closed across run_hook.mjs & load_guard_config
+            for bad_nap in (123, None):
+                (Path(td) / "guard.json").write_text(json.dumps({"noAccessPaths": bad_nap}), encoding="utf-8")
+                cfg_bad_nap = unwrap.load_guard_config(td, config_dir=td, volume_labels={})
+                self.assertTrue(bool(cfg_bad_nap.config_error), f"noAccessPaths={bad_nap!r}")
+                self.assertTrue(guard._should_fail_closed(config_dir=td), f"noAccessPaths={bad_nap!r}")
+                proc_bad_nap = subprocess.run(
+                    [node_bin, run_hook, "pre-tool-use"],
+                    input=json.dumps({"tool_name": "Read", "tool_input": {}}),
+                    capture_output=True,
+                    text=True,
+                    env=env_no_py,
+                    timeout=15,
+                )
+                self.assertEqual(json.loads(proc_bad_nap.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
             (Path(td) / "guard.json").unlink()
 
             # 2. Crashing Python script -> scoped fallback (deny on empty/non-Read, deny on --agy)
