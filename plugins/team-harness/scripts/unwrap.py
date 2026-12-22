@@ -3014,15 +3014,15 @@ def _ast_dotted_name(node, aliases=None):
     return ""
 
 
-def _ast_eval_path(node, env, aliases=None):
+def _ast_eval_path(node, env, aliases=None, cwd=""):
     """Evaluate a Python AST path expression to `(str_or_None, is_path_bool)`."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value, False
     if isinstance(node, ast.Name):
         return env.get(node.id, (None, False))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        lv, lp = _ast_eval_path(node.left, env, aliases=aliases)
-        rv, rp = _ast_eval_path(node.right, env, aliases=aliases)
+        lv, lp = _ast_eval_path(node.left, env, aliases=aliases, cwd=cwd)
+        rv, rp = _ast_eval_path(node.right, env, aliases=aliases, cwd=cwd)
         if lv is not None and rv is not None and (lp or rp):
             left_clean = lv.rstrip("/\\")
             right_clean = rv.lstrip("/\\")
@@ -3033,26 +3033,30 @@ def _ast_eval_path(node, env, aliases=None):
         if cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath"):
             parts = []
             for a in node.args:
-                av, _ = _ast_eval_path(a, env, aliases=aliases)
+                av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
                 if av is None:
                     return None, True
                 parts.append(av.rstrip("/\\"))
             return ("/".join(parts) if parts else "."), True
         if cname in ("Path.home", "pathlib.Path.home"):
             return "~", True
+        if cname in ("Path.cwd", "pathlib.Path.cwd"):
+            return (cwd or "."), True
+        if cname in ("os.getcwd", "getcwd"):
+            return (cwd or "."), False
         if cname in ("os.path.join", "posixpath.join", "ntpath.join", "join"):
             parts = []
             for a in node.args:
-                av, _ = _ast_eval_path(a, env, aliases=aliases)
+                av, _ = _ast_eval_path(a, env, aliases=aliases, cwd=cwd)
                 if av is None:
                     return None, False
                 parts.append(av.rstrip("/\\"))
             return ("/".join(parts) if parts else None), False
         if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
-            av, _ = _ast_eval_path(node.args[0], env, aliases=aliases)
+            av, _ = _ast_eval_path(node.args[0], env, aliases=aliases, cwd=cwd)
             return av, False
         if isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve"):
-            return _ast_eval_path(node.func.value, env, aliases=aliases)
+            return _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
     return None, False
 
 
@@ -3095,7 +3099,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             verdict[0], verdict[1] = v[0], v[1]
 
     def _resolve_arg_list(arg_node):
-        val, _ = _ast_eval_path(arg_node, env, aliases=aliases)
+        val, _ = _ast_eval_path(arg_node, env, aliases=aliases, cwd=cwd)
         return [val] if val else list(all_lits)
 
     def _visit(node):
@@ -3103,8 +3107,11 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             return
         if isinstance(node, ast.Import):
             for alias in node.names:
-                local = alias.asname or alias.name.split(".", 1)[0]
-                aliases[local] = alias.name
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".", 1)[0]
+                    aliases[top] = top
             return
         if isinstance(node, ast.ImportFrom):
             mod = node.module or ""
@@ -3116,7 +3123,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             return
         if isinstance(node, ast.Assign):
             _visit(node.value)
-            val, is_p = _ast_eval_path(node.value, env, aliases=aliases)
+            val, is_p = _ast_eval_path(node.value, env, aliases=aliases, cwd=cwd)
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
                     if val is not None or is_p:
@@ -3168,7 +3175,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                     )
             elif isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
-                rv, r_is_path = _ast_eval_path(node.func.value, env, aliases=aliases)
+                rv, r_is_path = _ast_eval_path(node.func.value, env, aliases=aliases, cwd=cwd)
                 if attr in ("write_text", "write_bytes"):
                     tgts = [rv] if rv else list(all_lits)
                     _record(check_write_targets("python", tgts))
