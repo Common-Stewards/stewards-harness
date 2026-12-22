@@ -295,8 +295,17 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         self.assertEqual(
             run_shell(r'Remove-Item "G:\Shared drives\Project-Drive\old.docx"', config=cfg)[0], "ask"
         )
+        self.assertEqual(
+            run_shell(r'Move-Item "G:\Shared drives\Project-Drive\old.docx" "C:\tmp\old.docx"', config=cfg)[0], "ask"
+        )
+        self.assertEqual(
+            run_shell(r'Move-Item "C:\tmp\new.docx" "G:\Shared drives\Project-Drive\new.docx"', config=cfg)[0], "ask"
+        )
         self.assertIsNone(
             run_shell(r'Remove-Item "G:\Shared drives\Project-Drive\old.docx" # REPO_FILE_OVERRIDE: approved cleanup', config=cfg)[0]
+        )
+        self.assertIsNone(
+            run_shell(r'Move-Item "G:\Shared drives\Project-Drive\old.docx" "C:\tmp\old.docx" # REPO_FILE_OVERRIDE: approved', config=cfg)[0]
         )
 
     def test_a6_safe_temp_and_build_deletes_pass(self):
@@ -653,6 +662,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",
             "python -c \"from pathlib import Path; d = Path('~/.codex'); (d / 'auth.json').write_text('{}')\"",
             "[IO.File]::Delete('C:\\Program Files (x86)\\App\\file.dll')",
+            "[IO.File]::WriteAllText('~/.codex/auth.json', '{}')",
             "python -c \"from pathlib import Path; Path('C:/Windows/win.ini').unlink(missing_ok=bool('yes'))\"",
             "python -c \"from pathlib import Path; Path('~/.codex/auth.json').open('w').write('{}')\"",
             "node -e \"const p = '~/.grokbot/local-tool-approvals.json'; require('fs').writeFileSync(p, '{}')\"",
@@ -673,6 +683,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"from pathlib import Path; d = Path('.claude'); p = d / 'settings.json'; p.write_text('{}')\"",
             "python -c \"from pathlib import Path; d = Path('.claude'); (d / 'settings.json').write_text('{}')\"",
             "[IO.File]::Move('C:\\Program Files (x86)\\App\\file.dll', 'C:\\tmp\\file.dll')",
+            "[IO.File]::WriteAllText('.claude/settings.json', '{}')",
+            "[IO.File]::Copy('staging/settings.json', '.claude/')",
             "python -c \"from pathlib import Path; p = Path('.claude/settings.json'); p.open('w').write('{}')\"",
             "git clean -fd -- .github/workflows/",
             "python -c \"from pathlib import Path; Path('.claude/settings.json').rename('backup.json')\"",

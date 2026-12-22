@@ -2329,7 +2329,7 @@ def _effective_dest_paths(sources, dest, folder, assume_dir=False):
 def _check_move_pair(
     sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None, dest_assume_dir=False
 ):
-    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or guarded steering files; allow on protected volumes/paths."""
+    """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs, repo-protected paths (unless overridden), or guarded steering files; allow on protected volumes/machine paths."""
     pending_ask = (None, "")
     for src in sources:
         kind, label, _ = _match_protected_target(src, folder, config)
@@ -2342,6 +2342,12 @@ def _check_move_pair(
                     )
             else:
                 return "deny", f"Blocked: `{head}` moves/renames from {label}."
+        elif kind == "repo_path" and not _has_override_token(raw_for_override, config):
+            if not pending_ask[0]:
+                pending_ask = (
+                    "ask",
+                    f"`{head}` moves/renames from {label}. Approve only if you asked for this move (or include the repo override token).",
+                )
         tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
@@ -2357,6 +2363,12 @@ def _check_move_pair(
                     )
             else:
                 return "deny", f"Blocked: `{head}` destination targets {label}."
+        elif kind == "repo_path" and not _has_override_token(raw_for_override, config):
+            if not pending_ask[0]:
+                pending_ask = (
+                    "ask",
+                    f"`{head}` moves/renames into {label}. Approve only if you asked for this move (or include the repo override token).",
+                )
         tier, area = should_ask_steering_path(eff_dest, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` replacing"))
@@ -2504,8 +2516,11 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 pipe_gci_targets = []
             continue
 
-        # .NET static File/Directory Delete or Move calls in PowerShell (balanced parens for paths like Program Files (x86))
-        dotnet_io_re = re.compile(r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move)\s*\(", re.I)
+        # .NET static File/Directory Delete, Move, Copy, or Write calls in PowerShell (balanced parens for paths like Program Files (x86))
+        dotnet_io_re = re.compile(
+            r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move|Copy|WriteAllText|WriteAllBytes|WriteAllLines|AppendAllText|AppendAllLines)\s*\(",
+            re.I,
+        )
         for pos, arg_str in _iter_call_args(seg, dotnet_io_re):
             m = dotnet_io_re.match(seg, pos)
             if not m:
@@ -2522,13 +2537,35 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
-            else:
+            elif io_op == "delete":
                 verdict = _check_delete_targets(
                     args, f"[IO.{io_type}]::Delete", folder, config, raw_for_override, branch_of=branch_of
                 )
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
+            elif io_op == "copy" and len(args) >= 2:
+                for eff_dest in _effective_dest_paths([args[0]], args[1], folder):
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
+                    if cred_verdict == "deny":
+                        return (
+                            "deny",
+                            f"Blocked: `[IO.{io_type}]::Copy` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask":
+                        _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
+                    _check_shell_write_steering(eff_dest, f"`[IO.{io_type}]::Copy` copying to")
+            elif args:
+                write_tgt = args[0]
+                cred_verdict, cred_hit = _matches_strict_cred_dir(write_tgt, folder)
+                if cred_verdict == "deny":
+                    return (
+                        "deny",
+                        f"Blocked: `[IO.{io_type}]::{m.group(2)}` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+                if cred_verdict == "ask":
+                    _record_ask(("ask", f"This command writes to {cred_hit}; confirm before modifying SSH known hosts."))
+                _check_shell_write_steering(write_tgt, f"`[IO.{io_type}]::{m.group(2)}` writing")
 
         # Delete commands (direct or via Get-ChildItem pipeline)
         if head in DELETE_HEADS:
