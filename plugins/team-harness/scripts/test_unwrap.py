@@ -307,6 +307,18 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         self.assertIsNone(
             run_shell(r'Move-Item "G:\Shared drives\Project-Drive\old.docx" "C:\tmp\old.docx" # REPO_FILE_OVERRIDE: approved', config=cfg)[0]
         )
+        # Repo-protected path overlapping a protected volume still asks on moves unless overrideToken is present
+        cfg_overlap = unwrap.GuardConfig(
+            protected_volumes=[unwrap.ProtectedVolume(label="Shared", root="g:/")],
+            repo_protected_paths=["g:/shared drives/project-drive"],
+            repo_override_token="REPO_FILE_OVERRIDE:",
+        )
+        self.assertEqual(
+            run_shell(r'Move-Item "G:\Shared drives\Project-Drive\old.docx" "C:\tmp\old.docx"', config=cfg_overlap)[0], "ask"
+        )
+        self.assertIsNone(
+            run_shell(r'Move-Item "G:\Shared drives\Project-Drive\old.docx" "C:\tmp\old.docx" # REPO_FILE_OVERRIDE: approved', config=cfg_overlap)[0]
+        )
 
     def test_a6_safe_temp_and_build_deletes_pass(self):
         """A6: ordinary temp and build directory cleanups must pass."""
@@ -657,6 +669,8 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
             "python -c \"p = '~/.codex/auth.json'; open(p, 'w').write('{}')\"",
             "python -c \"import io; io.open('~/.codex/auth.json', 'w').write('{}')\"",
+            "python -c \"import shutil as sh; sh.rmtree('C:/Windows/System32')\"",
+            "python -c \"from shutil import rmtree as rm_dir; rm_dir('~/.ssh')\"",
             "python -c \"from pathlib import Path; p = Path('~/.ssh/id_ed25519'); p.rename('/tmp/key')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.write_text('{}')\"",
             "python -c \"from pathlib import Path; p = Path('~/.codex/auth.json'); p.open('w').write('{}')\"",

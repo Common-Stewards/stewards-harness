@@ -2326,6 +2326,17 @@ def _effective_dest_paths(sources, dest, folder, assume_dir=False):
     return paths
 
 
+def _match_repo_protected_path(raw_target, cwd, config):
+    """Return label string when `raw_target` falls under `config.repo_protected_paths`, else ''."""
+    if not raw_target or raw_target.startswith("-") or not config or not config.repo_protected_paths:
+        return ""
+    cands = norm_real_paths(raw_target, cwd=cwd)
+    for rp in config.repo_protected_paths:
+        if any(is_under(cand, rp) for cand in cands):
+            return f"repo protected path ({rp})"
+    return ""
+
+
 def _check_move_pair(
     sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None, dest_assume_dir=False
 ):
@@ -2342,12 +2353,12 @@ def _check_move_pair(
                     )
             else:
                 return "deny", f"Blocked: `{head}` moves/renames from {label}."
-        elif kind == "repo_path" and not _has_override_token(raw_for_override, config):
-            if not pending_ask[0]:
-                pending_ask = (
-                    "ask",
-                    f"`{head}` moves/renames from {label}. Approve only if you asked for this move (or include the repo override token).",
-                )
+        rp_label = _match_repo_protected_path(src, folder, config)
+        if rp_label and not _has_override_token(raw_for_override, config) and not pending_ask[0]:
+            pending_ask = (
+                "ask",
+                f"`{head}` moves/renames from {rp_label}. Approve only if you asked for this move (or include the repo override token).",
+            )
         tier, area = should_ask_steering_path(src, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
@@ -2363,12 +2374,12 @@ def _check_move_pair(
                     )
             else:
                 return "deny", f"Blocked: `{head}` destination targets {label}."
-        elif kind == "repo_path" and not _has_override_token(raw_for_override, config):
-            if not pending_ask[0]:
-                pending_ask = (
-                    "ask",
-                    f"`{head}` moves/renames into {label}. Approve only if you asked for this move (or include the repo override token).",
-                )
+        rp_label = _match_repo_protected_path(eff_dest, folder, config)
+        if rp_label and not _has_override_token(raw_for_override, config) and not pending_ask[0]:
+            pending_ask = (
+                "ask",
+                f"`{head}` moves/renames into {rp_label}. Approve only if you asked for this move (or include the repo override token).",
+            )
         tier, area = should_ask_steering_path(eff_dest, folder, config, branch_of=branch_of)
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` replacing"))
@@ -2993,36 +3004,36 @@ def _split_top_level_args(arg_str):
     return args
 
 
-def _ast_dotted_name(node):
-    """Return dotted attribute/name string for simple AST expressions, or ''."""
+def _ast_dotted_name(node, aliases=None):
+    """Return dotted attribute/name string for simple AST expressions, resolving import aliases."""
     if isinstance(node, ast.Name):
-        return node.id
+        return (aliases or {}).get(node.id, node.id)
     if isinstance(node, ast.Attribute):
-        base = _ast_dotted_name(node.value)
+        base = _ast_dotted_name(node.value, aliases=aliases)
         return f"{base}.{node.attr}" if base else ""
     return ""
 
 
-def _ast_eval_path(node, env):
+def _ast_eval_path(node, env, aliases=None):
     """Evaluate a Python AST path expression to `(str_or_None, is_path_bool)`."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value, False
     if isinstance(node, ast.Name):
         return env.get(node.id, (None, False))
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        lv, lp = _ast_eval_path(node.left, env)
-        rv, rp = _ast_eval_path(node.right, env)
+        lv, lp = _ast_eval_path(node.left, env, aliases=aliases)
+        rv, rp = _ast_eval_path(node.right, env, aliases=aliases)
         if lv is not None and rv is not None and (lp or rp):
             left_clean = lv.rstrip("/\\")
             right_clean = rv.lstrip("/\\")
             return f"{left_clean}/{right_clean}", True
         return None, bool(lp or rp)
     if isinstance(node, ast.Call):
-        cname = _ast_dotted_name(node.func)
+        cname = _ast_dotted_name(node.func, aliases=aliases)
         if cname in ("Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PosixPath", "WindowsPath"):
             parts = []
             for a in node.args:
-                av, _ = _ast_eval_path(a, env)
+                av, _ = _ast_eval_path(a, env, aliases=aliases)
                 if av is None:
                     return None, True
                 parts.append(av.rstrip("/\\"))
@@ -3032,16 +3043,16 @@ def _ast_eval_path(node, env):
         if cname in ("os.path.join", "posixpath.join", "ntpath.join", "join"):
             parts = []
             for a in node.args:
-                av, _ = _ast_eval_path(a, env)
+                av, _ = _ast_eval_path(a, env, aliases=aliases)
                 if av is None:
                     return None, False
                 parts.append(av.rstrip("/\\"))
             return ("/".join(parts) if parts else None), False
         if cname in ("os.path.expanduser", "os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath") and node.args:
-            av, _ = _ast_eval_path(node.args[0], env)
+            av, _ = _ast_eval_path(node.args[0], env, aliases=aliases)
             return av, False
         if isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve"):
-            return _ast_eval_path(node.func.value, env)
+            return _ast_eval_path(node.func.value, env, aliases=aliases)
     return None, False
 
 
@@ -3074,6 +3085,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
         if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value
     ]
     env = {}
+    aliases = {}
     verdict = [None, ""]
 
     def _record(v):
@@ -3083,15 +3095,28 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             verdict[0], verdict[1] = v[0], v[1]
 
     def _resolve_arg_list(arg_node):
-        val, _ = _ast_eval_path(arg_node, env)
+        val, _ = _ast_eval_path(arg_node, env, aliases=aliases)
         return [val] if val else list(all_lits)
 
     def _visit(node):
         if verdict[0] == "deny":
             return
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                aliases[local] = alias.name
+            return
+        if isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                aliases[local] = f"{mod}.{alias.name}" if mod else alias.name
+            return
         if isinstance(node, ast.Assign):
             _visit(node.value)
-            val, is_p = _ast_eval_path(node.value, env)
+            val, is_p = _ast_eval_path(node.value, env, aliases=aliases)
             for tgt in node.targets:
                 if isinstance(tgt, ast.Name):
                     if val is not None or is_p:
@@ -3107,7 +3132,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                 _visit(kw.value)
             if verdict[0] == "deny":
                 return
-            cname = _ast_dotted_name(node.func)
+            cname = _ast_dotted_name(node.func, aliases=aliases)
             if cname in ("open", "io.open", "builtins.open"):
                 if _ast_open_is_writable(node, 1):
                     tgts = _resolve_arg_list(node.args[0]) if node.args else list(all_lits)
@@ -3143,7 +3168,7 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
                     )
             elif isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
-                rv, r_is_path = _ast_eval_path(node.func.value, env)
+                rv, r_is_path = _ast_eval_path(node.func.value, env, aliases=aliases)
                 if attr in ("write_text", "write_bytes"):
                     tgts = [rv] if rv else list(all_lits)
                     _record(check_write_targets("python", tgts))
