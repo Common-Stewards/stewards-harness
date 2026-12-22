@@ -2652,7 +2652,29 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             if i < len(tokens) and tokens[i] == "clean":
                 rest = tokens[i + 1 :]
                 if any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]) for a in rest):
-                    verdict = _check_delete_targets([where], "git clean -f", folder, config, raw_for_override)
+                    clean_paths = []
+                    k = 0
+                    after_dd = False
+                    while k < len(rest):
+                        tok = rest[k]
+                        if not after_dd and tok == "--":
+                            after_dd = True
+                            k += 1
+                            continue
+                        if not after_dd and tok in ("-e", "--exclude") and k + 1 < len(rest):
+                            k += 2
+                            continue
+                        if not after_dd and tok.startswith("-"):
+                            k += 1
+                            continue
+                        clean_paths.append(tok)
+                        k += 1
+                    clean_targets = [where] + [
+                        p if absolute(to_windows(p)) else os.path.join(where, p) for p in clean_paths
+                    ]
+                    verdict = _check_delete_targets(
+                        clean_targets, "git clean -f", folder, config, raw_for_override, branch_of=branch_of
+                    )
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
@@ -2693,17 +2715,35 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
 
 _PURE_STR_LIT_RE = re.compile(r"""^\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")\s*$""")
 _VAR_ASSIGN_RE = re.compile(
-    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:(?:pathlib\.)?Path\s*\(\s*)?[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
+    r"""\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[rRuUbB]?(?:'([^']{1,300})'|"([^"]{1,300})")"""
+)
+_PATH_VAR_ASSIGN_OPEN_RE = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:pathlib\.)?Path\s*\("
 )
 
 
 def _extract_snippet_assignments(code):
-    """Return ordered list of `(pos, var_name, literal_val)` for simple string assignments."""
+    """Return ordered list of `(pos, var_name, literal_val)` for simple string and `Path(...)` assignments."""
     assigns = []
     for m in _VAR_ASSIGN_RE.finditer(code):
         val = m.group(2) or m.group(3)
         if val:
             assigns.append((m.start(), m.group(1), val))
+    for pos, arg_str in _iter_call_args(code, _PATH_VAR_ASSIGN_OPEN_RE):
+        m_pa = _PATH_VAR_ASSIGN_OPEN_RE.match(code, pos)
+        if not m_pa:
+            continue
+        var_name = m_pa.group(1)
+        parts = []
+        for raw_arg in _split_top_level_args(arg_str):
+            m_lit = _PURE_STR_LIT_RE.match(raw_arg)
+            if not m_lit:
+                parts = []
+                break
+            parts.append((m_lit.group(1) or m_lit.group(2)).rstrip("/\\"))
+        if parts:
+            assigns.append((pos, var_name, "/".join(parts)))
+    assigns.sort(key=lambda item: item[0])
     return assigns
 
 
