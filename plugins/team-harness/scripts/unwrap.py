@@ -2746,12 +2746,12 @@ def _consume_path_slash_parts(code, idx):
 
 
 def _extract_snippet_assignments(code):
-    """Return ordered list of `(pos, var_name, literal_val)` for simple string and `Path(...)` / `/` assignments."""
+    """Return ordered list of `(pos, var_name, literal_val, is_path)` for string and `Path(...)` / `/` assignments."""
     assigns = []
     for m in _VAR_ASSIGN_RE.finditer(code):
         val = m.group(2) or m.group(3)
         if val:
-            assigns.append((m.start(), m.group(1), val))
+            assigns.append((m.start(), m.group(1), val, False))
     for pos, arg_str in _iter_call_args(code, _PATH_VAR_ASSIGN_OPEN_RE):
         m_pa = _PATH_VAR_ASSIGN_OPEN_RE.match(code, pos)
         if not m_pa:
@@ -2768,30 +2768,40 @@ def _extract_snippet_assignments(code):
             close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
             extra, _ = _consume_path_slash_parts(code, close_idx)
             parts.extend(extra)
-            assigns.append((pos, var_name, "/".join(parts)))
+            assigns.append((pos, var_name, "/".join(parts), True))
     assigns.sort(key=lambda item: item[0])
     # Resolve simple `q = p / 'child'` assignments in order
     extra_assigns = []
     for m in _VAR_SLASH_ASSIGN_RE.finditer(code):
         lhs, rhs_var, lit = m.group(1), m.group(2), (m.group(3) or m.group(4)).strip("/\\")
-        base_map = _var_map_before(assigns + extra_assigns, m.start())
-        if rhs_var in base_map and lit:
+        base_map, base_paths = _var_state_before(assigns + extra_assigns, m.start())
+        if rhs_var in base_paths and lit:
             tail, _ = _consume_path_slash_parts(code, m.end())
             joined = "/".join([base_map[rhs_var][-1].rstrip("/\\"), lit] + tail)
-            extra_assigns.append((m.start(), lhs, joined))
+            extra_assigns.append((m.start(), lhs, joined, True))
     if extra_assigns:
         assigns.extend(extra_assigns)
         assigns.sort(key=lambda item: item[0])
     return assigns
 
 
-def _var_map_before(assigns, call_pos):
-    """Build `{var_name: [latest_literal]}` using only assignments occurring before `call_pos`."""
+def _var_state_before(assigns, call_pos):
+    """Return `(var_map, path_vars)` using only assignments occurring before `call_pos`."""
     latest = {}
-    for pos, name, val in assigns:
+    path_vars = set()
+    for pos, name, val, is_path in assigns:
         if pos < call_pos:
             latest[name] = [val]
-    return latest
+            if is_path:
+                path_vars.add(name)
+            else:
+                path_vars.discard(name)
+    return latest, path_vars
+
+
+def _var_map_before(assigns, call_pos):
+    """Build `{var_name: [latest_literal]}` using only assignments occurring before `call_pos`."""
+    return _var_state_before(assigns, call_pos)[0]
 
 
 def _iter_call_args(code, open_paren_re):
@@ -2871,6 +2881,18 @@ def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
     for tok_id in re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)\b", no_quotes):
         if tok_id in var_map:
             resolved.extend(var_map[tok_id])
+    # Join multi-component Path(...) or path.join(...) constructors inside argument expressions
+    for _, ctor_args in _iter_call_args(arg_expr, re.compile(r"(?:\bPath|\bjoin)\s*\(")):
+        comp_parts = []
+        for raw_c in _split_top_level_args(ctor_args):
+            c_vals = _resolve_call_arg_targets(raw_c, var_map, [], lit_re)
+            if len(c_vals) == 1:
+                comp_parts.append(c_vals[0].rstrip("/\\"))
+            else:
+                comp_parts = []
+                break
+        if len(comp_parts) >= 2:
+            resolved.append("/".join(comp_parts))
     if "/" in no_quotes and len(resolved) >= 2:
         # Also include joined path for expressions like `Path('.claude') / 'settings.json'` or `p / 'settings.json'`
         slash_parts = []
@@ -3063,8 +3085,8 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
             recv_var, method_name = m_vm.group(1), m_vm.group(2)
             if recv_var in ("io", "os", "fs", "promises", "shutil", "FileUtils"):
                 continue
-            vmap = _var_map_before(assigns, pos)
-            if recv_var not in vmap:
+            vmap, path_vars = _var_state_before(assigns, pos)
+            if recv_var not in path_vars:
                 continue
             recv_targets = list(vmap[recv_var])
             method_args = _split_top_level_args(arg_str)

@@ -676,6 +676,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "Rename-Item -Path .claude/draft.json -NewName settings.json",
             "ren .claude\\draft.json settings.json",
             "python -c \"from pathlib import Path; Path('.github/workflows/ci.yml').unlink()\"",
+            "python -c \"from pathlib import Path; import os; os.remove(Path('.claude', 'settings.json'))\"",
             "python -c \"import os; os.remove('.mcp.json')\"",
             "rm .claude/settings.json",
             "python -c \"import shutil; shutil.copy('staging/settings.json', '.claude/')\"",
@@ -715,6 +716,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "Get-Content ~/.codex/config.toml",
             "python -c \"print(open('~/.codex/config.toml').read())\"",
             "python -c \"d = open('~/.codex/config.toml').read(); open('/tmp/out.txt', 'w').write(d)\"",
+            "python -c \"p = '~/.ssh/config'; print(p.replace('~', '/tmp/user'))\"",
             'echo "never write to ~/.codex/auth.json"',
         ):
             self.assertIsNone(run_shell(safe)[0], safe)
