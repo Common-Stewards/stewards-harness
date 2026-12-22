@@ -50,7 +50,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 ## Windows & Teammate Notes
 
-- `team-harness` runs hooks through a zero-dependency Node.js bootstrap (`plugins/team-harness/scripts/run_hook.mjs`) that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), keeps `SessionStart` warning-only, fails closed (`deny`) on `PreToolUse` when `STEWARDS_FAIL_CLOSED=1`, `--agy`, or `guard.json` configures `noAccessPaths`/`allowedLanes`/invalid JSON, and otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in non-interactive modes) on mutating/MCP tools.
+- `team-harness` runs hooks through a zero-dependency Node.js bootstrap (`plugins/team-harness/scripts/run_hook.mjs`) that scans `PATH` in memory (skipping Microsoft Store `WindowsApps` stubs), keeps `SessionStart` warning-only, fails closed (`deny`) on `PreToolUse` when `STEWARDS_FAIL_CLOSED=1`, `--agy`, or `guard.json` configures non-empty/malformed `noAccessPaths`, `allowedLanes`, or invalid JSON (an empty `"noAccessPaths": []` disables `noAccessPaths` isolation), and otherwise cushions hook errors to fail-open on read tools and `ask` (or `deny` in non-interactive modes) on mutating/MCP tools.
 - Run `python plugins/team-harness/scripts/check_python_env.py` (or let `SessionStart` warn automatically) to verify `python` resolves to a real Python 3.9+ interpreter (not `WindowsApps`) and `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` is configured.
 - Only enable `skill-shell-guard@stewards-market` on Claude Code `v2.1.332+`.
 

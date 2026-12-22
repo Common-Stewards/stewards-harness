@@ -643,6 +643,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
         # Mixed literal + variable interpreter deletes/moves and variable writes
         for cmd in (
             "python -c \"import os, shutil; os.remove('tmp.txt'); p = '~/.ssh'; shutil.rmtree(p)\"",
+            "python -c \"import os, shutil; os.remove('tmp.txt'); shutil.rmtree(os.path.abspath(os.path.expanduser('~/.ssh')))\"",
             "python -c \"import shutil; src = '~/.ssh/id_ed25519'; shutil.move(src, '/tmp/x')\"",
             "python -c \"import os; p = '~/.ssh'; os.rename('/tmp/a', p)\"",
             "python -c \"p = '~/.codex/auth.json'; open(p, 'w').write('{}')\"",
@@ -652,12 +653,17 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
 
         for cmd in (
             "python -c \"p = '.claude/settings.json'; open(p, 'w').write('{}')\"",
+            "python -c \"open('.claude/settings.json', mode='w').write('{}')\"",
+            "python -c \"open('.claude/harness.md', 'r+').write('x')\"",
+            "python -c \"import shutil; shutil.copy('staging/settings.json', '.claude/')\"",
             "node -e \"const p = '.claude/harness.md'; require('fs').writeFileSync(p, 'x')\"",
-            # Variable-based local delete + literal Windows system move -> ask (not false deny)
-            "python -c \"import os, shutil; p = 'tmp.txt'; os.remove(p); shutil.move('C:/Windows/foo', 'C:/tmp/foo')\"",
+            # Variable-based local delete + reassigned variable Windows system move -> ask (not false deny)
+            "python -c \"import os, shutil; p = 'tmp.txt'; os.remove(p); p = 'C:/Windows/win.ini'; shutil.move(p, 'C:/tmp/win.ini')\"",
             # Moving/copying an ordinary file into a directory destination checks <dest>/<basename(src)>
             "mv staging/settings.json .claude/",
             "cp staging/harness.md .claude/",
+            "rclone copyto staging.json .claude/settings.json",
+            "rsync staging/settings.json .claude/",
         ):
             self.assertEqual(run_shell(cmd)[0], "ask", cmd)
 

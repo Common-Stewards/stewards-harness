@@ -2590,6 +2590,18 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
+                elif rsub in ("copy", "copyto") and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
+                    src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
+                    for eff_dest in _effective_dest_paths(src_l, pos[2], folder):
+                        cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
+                        if cred_verdict == "deny":
+                            return (
+                                "deny",
+                                f"Blocked: `rclone {rsub}` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                            )
+                        if cred_verdict == "ask":
+                            _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
+                        _check_shell_write_steering(eff_dest, f"`rclone {rsub}` copying to")
 
         # git -C <protected> clean -f... (F4)
         elif head in ("git", "git.exe"):
@@ -2623,12 +2635,24 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     return verdict
                 _record_ask(verdict)
         elif head in ("rsync", "rsync.exe"):
+            pos = [t for t in strip_redirections(tokens)[1:] if not t.startswith("-")]
             if any(t == "--delete" or t.startswith("--delete-") for t in tokens[1:]):
-                pos = [t for t in tokens[1:] if not t.startswith("-")]
                 verdict = _check_delete_targets(pos, "rsync --delete", folder, config, raw_for_override)
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
+            if len(pos) >= 2 and not _is_remote_rclone_spec(pos[-1]):
+                rs_srcs = [s for s in pos[:-1] if not _is_remote_rclone_spec(s)]
+                for eff_dest in _effective_dest_paths(rs_srcs, pos[-1], folder):
+                    cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
+                    if cred_verdict == "deny":
+                        return (
+                            "deny",
+                            f"Blocked: `rsync` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask":
+                        _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
+                    _check_shell_write_steering(eff_dest, "`rsync` copying to")
 
         if next_op != "|":
             pipe_gci_targets = []
@@ -2642,14 +2666,78 @@ _VAR_ASSIGN_RE = re.compile(
 )
 
 
-def _extract_snippet_var_map(code):
-    """Map simple string variable assignments (`p = '...'`, `const p = "..."`) to lists of assigned literals."""
-    vmap = {}
+def _extract_snippet_assignments(code):
+    """Return ordered list of `(pos, var_name, literal_val)` for simple string assignments."""
+    assigns = []
     for m in _VAR_ASSIGN_RE.finditer(code):
         val = m.group(2) or m.group(3)
         if val:
-            vmap.setdefault(m.group(1), []).append(val)
-    return vmap
+            assigns.append((m.start(), m.group(1), val))
+    return assigns
+
+
+def _var_map_before(assigns, call_pos):
+    """Build `{var_name: [latest_literal]}` using only assignments occurring before `call_pos`."""
+    latest = {}
+    for pos, name, val in assigns:
+        if pos < call_pos:
+            latest[name] = [val]
+    return latest
+
+
+def _iter_call_args(code, open_paren_re):
+    """Yield `(match_start, arg_str)` for every balanced `callee(...)` call matching `open_paren_re`.
+
+    `open_paren_re` must end at the opening `(` of the call; nested parentheses and quoted strings
+    are scanned to arbitrary depth.
+    """
+    n = len(code)
+    for m in open_paren_re.finditer(code):
+        start = m.start()
+        i = m.end()
+        depth = 1
+        quote = None
+        while i < n and depth > 0:
+            ch = code[i]
+            if quote:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            else:
+                if ch in ("'", '"'):
+                    quote = ch
+                elif ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        yield start, code[m.end() : i]
+                        break
+            i += 1
+
+
+def _is_writable_open_mode(call_args, lit_re):
+    """True when Python `open(...)` has a positional or keyword `mode=` argument containing w/a/x/+."""
+    mode_expr = ""
+    pos_idx = 0
+    for arg in call_args:
+        m_kw = re.match(r"^\s*mode\s*=\s*(.+)$", arg)
+        if m_kw:
+            mode_expr = m_kw.group(1).strip()
+            break
+        if not re.match(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=", arg):
+            if pos_idx == 1:
+                mode_expr = arg.strip()
+                break
+            pos_idx += 1
+    if not mode_expr:
+        return False
+    lits = [a or b for a, b in lit_re.findall(mode_expr) if (a or b)]
+    if not lits:
+        return True  # variable mode: inspect conservatively
+    return any(any(ch in lit for ch in "wax+") for lit in lits)
 
 
 def _resolve_call_arg_targets(arg_expr, var_map, all_lits, lit_re):
@@ -2729,74 +2817,119 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
     fs_move_re = re.compile(
         r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?\s*\(|\bFileUtils\.mv\b)"
     )
-    fs_del_call_re = re.compile(
+    fs_del_open_re = re.compile(
         r"(?:\bshutil\.rmtree|\bos\.remove|\bos\.unlink|\bos\.rmdir|\bunlink|\brmdir|"
         r"\.(?:promises\.)?(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync)|"
-        r"\brimraf|\bFileUtils\.rm_rf|\bremove_tree)\s*\(((?:[^()]|\([^()]*\))*)\)"
+        r"\brimraf|\bFileUtils\.rm_rf|\bremove_tree)\s*\("
     )
-    fs_move_call_re = re.compile(
-        r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\(((?:[^()]|\([^()]*\))*)\)"
+    fs_move_open_re = re.compile(
+        r"(?:\bshutil\.move|\bos\.rename|\bos\.replace|\.(?:promises\.)?rename(?:Sync)?|\bFileUtils\.mv)\s*\("
     )
-    write_target_exprs = [
-        (re.compile(r"\bopen\s*\(((?:[^()]|\([^()]*\))*),\s*['\"][wax+]"), False),
-        (re.compile(r"\bPath\s*\(((?:[^()]|\([^()]*\))*)\)\s*\.\s*write_(?:text|bytes)\s*\("), False),
-        (re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(((?:[^()]|\([^()]*\))*)"), False),
-        (re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(((?:[^()]|\([^()]*\))*)"), True),
-    ]
+    py_open_re = re.compile(r"\bopen\s*\(")
+    path_write_re = re.compile(r"\bPath\s*\(")
+    js_write_re = re.compile(r"\.(?:promises\.)?(?:writeFile|writeFileSync|appendFile|appendFileSync)\s*\(")
+    copy_open_re = re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(")
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
     pending_ask = (None, "")
+
+    def _check_write_targets(lang, target_lits):
+        nonlocal pending_ask
+        for lit in target_lits:
+            cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
+            if cred_verdict == "deny":
+                return (
+                    "deny",
+                    f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                )
+            if cred_verdict == "ask" and not pending_ask[0]:
+                pending_ask = (
+                    "ask",
+                    f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
+                )
+            tier, area = should_ask_steering_path(lit, cwd, config, branch_of=branch_of)
+            if tier and not pending_ask[0]:
+                pending_ask = ("ask", _steering_ask_message(tier, area, f"Inline `{lang}` write to"))
+        return None, ""
+
     for lang, code in snippets:
         all_lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
-        var_map = _extract_snippet_var_map(code)
-        for expr_re, use_second_arg in write_target_exprs:
-            for wm in expr_re.finditer(code):
-                call_args = _split_top_level_args(wm.group(1))
-                if not call_args:
-                    target_lits = list(all_lits)
-                elif use_second_arg:
-                    dst_expr = call_args[1] if len(call_args) >= 2 else call_args[0]
-                    target_lits = _resolve_call_arg_targets(dst_expr, var_map, all_lits, lit_re)
-                else:
-                    target_lits = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re)
-                for lit in target_lits:
-                    cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
-                    if cred_verdict == "deny":
-                        return (
-                            "deny",
-                            f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
-                        )
-                    if cred_verdict == "ask" and not pending_ask[0]:
-                        pending_ask = (
-                            "ask",
-                            f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
-                        )
-                    tier, area = should_ask_steering_path(lit, cwd, config, branch_of=branch_of)
-                    if tier and not pending_ask[0]:
-                        pending_ask = ("ask", _steering_ask_message(tier, area, f"Inline `{lang}` write to"))
+        assigns = _extract_snippet_assignments(code)
+
+        # Python open(..., 'w'|'a'|'x'|'r+'|mode='w')
+        for pos, arg_str in _iter_call_args(code, py_open_re):
+            call_args = _split_top_level_args(arg_str)
+            if not call_args or not _is_writable_open_mode(call_args, lit_re):
+                continue
+            v_w = _check_write_targets(lang, _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
+            if v_w[0] == "deny":
+                return v_w
+
+        # Python Path(...).write_text / write_bytes
+        for pos, arg_str in _iter_call_args(code, path_write_re):
+            close_idx = code.find("(", pos) + 1 + len(arg_str) + 1
+            if not re.match(r"\s*\.\s*write_(?:text|bytes)\s*\(", code[close_idx:]):
+                continue
+            call_args = _split_top_level_args(arg_str)
+            v_w = _check_write_targets(
+                lang,
+                _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re) if call_args else all_lits,
+            )
+            if v_w[0] == "deny":
+                return v_w
+
+        # Node fs.writeFile / writeFileSync / appendFile / appendFileSync
+        for pos, arg_str in _iter_call_args(code, js_write_re):
+            call_args = _split_top_level_args(arg_str)
+            v_w = _check_write_targets(
+                lang,
+                _resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re) if call_args else all_lits,
+            )
+            if v_w[0] == "deny":
+                return v_w
+
+        # Python shutil.copy* and Node fs.copyFile* (resolving directory destinations via source basename)
+        for pos, arg_str in _iter_call_args(code, copy_open_re):
+            call_args = _split_top_level_args(arg_str)
+            vmap = _var_map_before(assigns, pos)
+            if len(call_args) >= 2:
+                srcs = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re)
+                dsts = _resolve_call_arg_targets(call_args[1], vmap, all_lits, lit_re)
+                eff_dsts = []
+                for d in dsts:
+                    eff_dsts.extend(_effective_dest_paths(srcs, d, cwd))
+                v_w = _check_write_targets(lang, eff_dsts)
+            else:
+                v_w = _check_write_targets(
+                    lang,
+                    _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re) if call_args else all_lits,
+                )
+            if v_w[0] == "deny":
+                return v_w
+
         has_del = bool(fs_del_re.search(code))
         has_move = bool(fs_move_re.search(code))
         if not has_del and not has_move:
             continue
         if has_del:
-            del_matches = list(fs_del_call_re.finditer(code))
+            del_calls = list(_iter_call_args(code, fs_del_open_re))
             del_lits = []
-            if not del_matches:
+            if not del_calls:
                 del_lits = list(all_lits)
             else:
-                for dm in del_matches:
-                    call_args = _split_top_level_args(dm.group(1))
+                for pos, arg_str in del_calls:
+                    call_args = _split_top_level_args(arg_str)
                     if not call_args:
                         del_lits.extend(all_lits)
                     else:
-                        del_lits.extend(_resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re))
+                        del_lits.extend(_resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
             verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command)
             if verdict[0] == "deny":
                 return verdict
             if verdict[0] == "ask" and not pending_ask[0]:
                 pending_ask = verdict
         if has_move:
-            move_matches = list(fs_move_call_re.finditer(code))
-            if not move_matches:
+            move_calls = list(_iter_call_args(code, fs_move_open_re))
+            if not move_calls:
                 verdict = _check_move_pair(
                     all_lits, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
                 )
@@ -2805,16 +2938,17 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                 if verdict[0] == "ask" and not pending_ask[0]:
                     pending_ask = verdict
             else:
-                for mm in move_matches:
-                    call_args = _split_top_level_args(mm.group(1))
+                for pos, arg_str in move_calls:
+                    call_args = _split_top_level_args(arg_str)
+                    vmap = _var_map_before(assigns, pos)
                     if len(call_args) < 2:
-                        mv_srcs = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re) if call_args else list(all_lits)
+                        mv_srcs = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re) if call_args else list(all_lits)
                         verdict = _check_move_pair(
                             mv_srcs, "", f"inline `{lang}`", cwd, config, raw_original_command, branch_of=branch_of
                         )
                     else:
-                        mv_srcs = _resolve_call_arg_targets(call_args[0], var_map, all_lits, lit_re)
-                        mv_dsts = _resolve_call_arg_targets(call_args[1], var_map, all_lits, lit_re)
+                        mv_srcs = _resolve_call_arg_targets(call_args[0], vmap, all_lits, lit_re)
+                        mv_dsts = _resolve_call_arg_targets(call_args[1], vmap, all_lits, lit_re)
                         verdict = (None, "")
                         for dst_cand in mv_dsts or [""]:
                             v_pair = _check_move_pair(
