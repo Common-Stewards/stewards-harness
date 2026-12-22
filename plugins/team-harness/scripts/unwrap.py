@@ -2269,24 +2269,26 @@ def _extract_move_src_dst(head, tokens):
     return sources, dest
 
 
-def _check_delete_targets(targets, head, folder, config, raw_for_override):
-    """Deny deletes on system/credential roots; ask on configured protected volumes/paths."""
+def _check_delete_targets(targets, head, folder, config, raw_for_override, branch_of=None):
+    """Deny deletes on system/credential roots; ask on configured protected volumes/paths or guarded steering files."""
     pending_ask = (None, "")
     for tgt in targets:
         kind, label, _ = _match_protected_target(tgt, folder, config)
-        if not kind:
-            continue
-        if kind != "system" and _is_safe_temp_or_build(tgt, folder):
-            continue
-        if kind == "repo_path" and _has_override_token(raw_for_override, config):
-            continue
-        if kind == "system":
-            return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
-        if not pending_ask[0]:
-            pending_ask = (
-                "ask",
-                f"`{head}` deletes on {label}. Approve only if you asked for this deletion.",
-            )
+        if kind:
+            if kind != "system" and _is_safe_temp_or_build(tgt, folder):
+                pass
+            elif kind == "repo_path" and _has_override_token(raw_for_override, config):
+                pass
+            elif kind == "system":
+                return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
+            elif not pending_ask[0]:
+                pending_ask = (
+                    "ask",
+                    f"`{head}` deletes on {label}. Approve only if you asked for this deletion.",
+                )
+        tier, area = should_ask_steering_path(tgt, folder, config, branch_of=branch_of)
+        if tier and not pending_ask[0]:
+            pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` deleting"))
     return pending_ask
 
 
@@ -2296,12 +2298,12 @@ def _steering_ask_message(tier, area, verb_desc):
     return f"{verb_desc} `{area}` modifies repository execution, hook, or policy configuration and needs a person's yes."
 
 
-def _effective_dest_paths(sources, dest, folder):
-    """Return [dest] plus `<dest>/<basename(src)>` when `dest` ends with a slash or is an existing directory."""
+def _effective_dest_paths(sources, dest, folder, assume_dir=False):
+    """Return [dest] plus `<dest>/<basename(src)>` when `dest` is a directory destination."""
     if not dest:
         return []
     paths = [dest]
-    dest_is_dir = dest.endswith(("/", "\\"))
+    dest_is_dir = bool(assume_dir) or dest.endswith(("/", "\\"))
     if not dest_is_dir:
         cleaned = _expand_home_vars(_strip_flag_prefix(dest))
         fs_dest = to_windows(cleaned)
@@ -2315,7 +2317,7 @@ def _effective_dest_paths(sources, dest, folder):
         base_dest = dest.rstrip("/\\")
         for src in sources or []:
             src_clean = src.rstrip("/\\").replace("\\", "/")
-            if _is_remote_rclone_spec(src_clean):
+            if re.match(r"^[A-Za-z0-9_.@-]{2,}:", src_clean):
                 src_clean = src_clean.split(":", 1)[1]
             src_base = os.path.basename(src_clean)
             if src_base and src_base not in (".", ".."):
@@ -2323,7 +2325,9 @@ def _effective_dest_paths(sources, dest, folder):
     return paths
 
 
-def _check_move_pair(sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None):
+def _check_move_pair(
+    sources, dest, head, folder, config, raw_for_override, branch_of=None, dest_name_sources=None, dest_assume_dir=False
+):
     """Deny moves touching credential, home, or POSIX roots; ask on Windows drive/system dirs or guarded steering files; allow on protected volumes/paths."""
     pending_ask = (None, "")
     for src in sources:
@@ -2341,7 +2345,7 @@ def _check_move_pair(sources, dest, head, folder, config, raw_for_override, bran
         if tier and not pending_ask[0]:
             pending_ask = ("ask", _steering_ask_message(tier, area, f"`{head}` moving"))
     eff_name_srcs = dest_name_sources if dest_name_sources is not None else sources
-    for eff_dest in _effective_dest_paths(eff_name_srcs, dest, folder):
+    for eff_dest in _effective_dest_paths(eff_name_srcs, dest, folder, assume_dir=dest_assume_dir):
         kind, label, _ = _match_protected_target(eff_dest, folder, config)
         if kind == "system":
             if _is_move_ask_system_target(label):
@@ -2489,7 +2493,9 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             continue
         if head in ("foreach-object", "foreach", "%") and pipe_gci_targets:
             if any(d in seg.lower() for d in ("remove-item", "delete(", "unlink", "rmdir", "ri ")):
-                verdict = _check_delete_targets(pipe_gci_targets, "Remove-Item", folder, config, raw_for_override)
+                verdict = _check_delete_targets(
+                    pipe_gci_targets, "Remove-Item", folder, config, raw_for_override, branch_of=branch_of
+                )
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
@@ -2515,7 +2521,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 _record_ask(verdict)
             else:
                 verdict = _check_delete_targets(
-                    args, f"[IO.{io_type}]::Delete", folder, config, raw_for_override
+                    args, f"[IO.{io_type}]::Delete", folder, config, raw_for_override, branch_of=branch_of
                 )
                 if verdict[0] == "deny":
                     return verdict
@@ -2526,7 +2532,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             targets = _extract_delete_targets(head, tokens)
             if pipe_gci_targets:
                 targets = targets + pipe_gci_targets
-            verdict = _check_delete_targets(targets, head, folder, config, raw_for_override)
+            verdict = _check_delete_targets(targets, head, folder, config, raw_for_override, branch_of=branch_of)
             if verdict[0] == "deny":
                 return verdict
             _record_ask(verdict)
@@ -2550,7 +2556,7 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                         break
             if has_delete or has_exec_del:
                 find_paths = _extract_find_paths(tokens)
-                verdict = _check_delete_targets(find_paths, "find", folder, config, raw_for_override)
+                verdict = _check_delete_targets(find_paths, "find", folder, config, raw_for_override, branch_of=branch_of)
                 if verdict[0] == "deny":
                     return verdict
                 _record_ask(verdict)
@@ -2577,12 +2583,16 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 rsub = pos[0].lower()
                 rargs = [a for a in pos[1:] if not _is_remote_rclone_spec(a)]
                 if rsub in ("purge", "delete", "deletefile", "rmdir", "rmdirs"):
-                    verdict = _check_delete_targets(rargs, f"rclone {rsub}", folder, config, raw_for_override)
+                    verdict = _check_delete_targets(
+                        rargs, f"rclone {rsub}", folder, config, raw_for_override, branch_of=branch_of
+                    )
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
                 elif rsub == "sync" and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
-                    verdict = _check_delete_targets([pos[2]], "rclone sync", folder, config, raw_for_override)
+                    verdict = _check_delete_targets(
+                        [pos[2]], "rclone sync", folder, config, raw_for_override, branch_of=branch_of
+                    )
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
@@ -2590,13 +2600,21 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                     src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
                     dst_l = "" if _is_remote_rclone_spec(pos[2]) else pos[2]
                     verdict = _check_move_pair(
-                        src_l, dst_l, "rclone move", folder, config, raw_for_override, branch_of=branch_of, dest_name_sources=[pos[1]]
+                        src_l,
+                        dst_l,
+                        "rclone move",
+                        folder,
+                        config,
+                        raw_for_override,
+                        branch_of=branch_of,
+                        dest_name_sources=[pos[1]],
+                        dest_assume_dir=True,
                     )
                     if verdict[0] == "deny":
                         return verdict
                     _record_ask(verdict)
                 elif rsub in ("copy", "copyto") and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
-                    for eff_dest in _effective_dest_paths([pos[1]], pos[2], folder):
+                    for eff_dest in _effective_dest_paths([pos[1]], pos[2], folder, assume_dir=(rsub == "copy")):
                         cred_verdict, cred_hit = _matches_strict_cred_dir(eff_dest, folder)
                         if cred_verdict == "deny":
                             return (
@@ -2880,11 +2898,17 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
             path_handled_method_positions.add(method_start)
             vmap = _var_map_before(assigns, pos)
             path_args = _split_top_level_args(arg_str)
-            recv_targets = (
-                _resolve_call_arg_targets(path_args[0], vmap, all_lits, lit_re)
-                if path_args
-                else list(all_lits)
-            )
+            if not path_args:
+                recv_targets = list(all_lits)
+            elif len(path_args) == 1:
+                recv_targets = _resolve_call_arg_targets(path_args[0], vmap, all_lits, lit_re)
+            else:
+                comp_lists = [_resolve_call_arg_targets(pa, vmap, all_lits, lit_re) for pa in path_args]
+                if all(len(cl) == 1 for cl in comp_lists):
+                    joined = "/".join(cl[0].rstrip("/\\") for cl in comp_lists)
+                    recv_targets = [joined]
+                else:
+                    recv_targets = [item for cl in comp_lists for item in cl]
             # Extract balanced arguments of the chained method call
             chain_tail = code[close_idx:]
             chain_calls = list(_iter_call_args(chain_tail, re.compile(r"^\s*\.\s*" + re.escape(method_name) + r"\s*\(")))
@@ -2901,7 +2925,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     if v_w[0] == "deny":
                         return v_w
             elif method_name in ("unlink", "rmdir"):
-                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command)
+                v_d = _check_delete_targets(recv_targets, lang, cwd, config, raw_original_command, branch_of=branch_of)
                 if v_d[0] == "deny":
                     return v_d
                 if v_d[0] == "ask" and not pending_ask[0]:
@@ -2971,7 +2995,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     else:
                         del_lits.extend(_resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
             if del_lits:
-                verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command)
+                verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command, branch_of=branch_of)
                 if verdict[0] == "deny":
                     return verdict
                 if verdict[0] == "ask" and not pending_ask[0]:
