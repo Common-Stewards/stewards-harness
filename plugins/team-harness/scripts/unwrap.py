@@ -3635,7 +3635,12 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command="", b
                     if not call_args:
                         del_lits.extend(all_lits)
                     else:
-                        del_lits.extend(_resolve_call_arg_targets(call_args[0], _var_map_before(assigns, pos), all_lits, lit_re))
+                        vmap = _var_map_before(assigns, pos)
+                        for ca in call_args:
+                            ca_s = ca.strip()
+                            if ca_s.startswith("{") or "=>" in ca_s or re.match(r"^[A-Za-z_][A-Za-z0-9_]*\s*=", ca_s):
+                                continue
+                            del_lits.extend(_resolve_call_arg_targets(ca, vmap, all_lits, lit_re))
             if del_lits:
                 verdict = _check_delete_targets(del_lits, lang, cwd, config, raw_original_command, branch_of=branch_of)
                 if verdict[0] == "deny":
