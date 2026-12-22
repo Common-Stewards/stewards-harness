@@ -89,6 +89,7 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         )
 
     def test_always_protected_roots_and_credentials_denied(self):
+        cfg = self.make_media_cfg()
         for cmd in (
             "rm -rf /",
             "rm -rf ~",
@@ -105,23 +106,36 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             'bash -c "rm -rf ~/.ssh"',
             "python -c \"import shutil; shutil.rmtree('~/.claude')\"",
             "node -e \"require('fs').rmSync('C:/Windows/System32', {recursive: true})\"",
+            # System folders and credentials stay hard-denied for both moves and deletes
+            'mv "C:/Windows/win.ini" "C:/tmp/win.ini"',
+            'Move-Item "C:\\tmp\\x.dll" "C:\\Windows\\System32\\x.dll"',
+            'Rename-Item -Path "C:\\Windows\\System32\\a.dll" -NewName "b.dll"',
+            'mv ~/.ssh/id_ed25519 /tmp/key',
+            r'[IO.File]::Delete("C:\Windows\System32\cmd.exe")',
+            r'[IO.File]::Move("C:\Windows\win.ini", "C:\tmp\win.ini")',
+            r'[IO.Directory]::Move("C:\tmp\d", "C:\Program Files\d")',
+            "python -c \"import shutil; shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
+            "python -c \"import os; os.rename('~/.ssh/id_ed25519', '/tmp/key')\"",
+            "node -e \"require('fs').renameSync('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
         ):
-            self.assertEqual(run_shell(cmd)[0], "deny", cmd)
+            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
 
-    def test_f4_x5_indirect_deletes_heredocs_and_rclone_denied(self):
+    def test_f4_x5_indirect_deletes_heredocs_and_rclone_ask(self):
         cfg = self.make_media_cfg()
         cmds = [
             r"Remove-Item -LiteralPath:F:\Archive\old -Recurse",
             r"Get-ChildItem F:\Archive | Remove-Item -Recurse -Force",
             r"Get-ChildItem F:\Archive | Where-Object { $_.Length -gt 0 } | Remove-Item -Force",
+            r"Get-ChildItem F:\Archive | ForEach-Object { Remove-Item $_.FullName -Force }",
             r"$p='F:\Archive\old'; Remove-Item -Recurse $p",
             "find F:/Archive -name '*.tmp' -delete",
             "find F:/Archive -type f -exec rm {} +",
             "find F:/Archive -name '*.tmp' | xargs rm -rf",
             "python - <<'EOF'\nimport shutil\nshutil.rmtree('F:/Archive/old')\nEOF",
             "python -Ic \"import shutil; shutil.rmtree('F:/Archive/old')\"",
+            "python -c \"import os; os.remove('F:/Archive/old.txt')\"",
             "node -e \"require('fs').promises.rm('F:/Archive/old',{recursive:true})\"",
-            "python -c \"import shutil; shutil.move('F:/Archive/old','C:/x')\"",
+            "node -e \"require('fs').unlinkSync('F:/Archive/old.txt')\"",
             r"pwsh -Command { Remove-Item F:\Archive\old -Recurse }",
             r"Start-Process powershell -ArgumentList '-c','Remove-Item F:\Archive\old -Recurse'",
             "git -C F:/Archive clean -fdx",
@@ -129,13 +143,18 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             r"rclone delete F:\Archive\old",
             r"rclone sync C:\empty F:\Archive",
             r'rclone purge "G:\Shared drives\Org-Drive\sub"',
+            r"robocopy C:\empty F:\Archive /MIR",
+            "rsync -a --delete C:/empty/ F:/Archive/",
         ]
         for cmd in cmds:
-            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
+            dec, reason = run_shell(cmd, config=cfg)
+            self.assertEqual(dec, "ask", cmd)
+            self.assertIn("Approve only if you asked for this deletion", reason, cmd)
 
-        # Remote-to-local safe rclone copy or move INTO allowMoveInto passes
+        # Remote-to-local safe rclone copy or moves in any direction pass
         self.assertIsNone(run_shell(r"rclone copy remote:bucket C:\staging", config=cfg)[0])
         self.assertIsNone(run_shell(r"rclone move C:\staging\clip.mp4 F:\Offload\Incoming\clip.mp4", config=cfg)[0])
+        self.assertIsNone(run_shell(r"rclone move F:\Raw\clip.mp4 C:\staging\clip.mp4", config=cfg)[0])
 
     def test_f6_heredoc_prose_notes_never_false_positive(self):
         cfg = self.make_media_cfg()
@@ -148,36 +167,69 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
         py_push = "python - <<'EOF'\nimport subprocess\nsubprocess.run(['git','push','origin','main'])\nEOF"
         self.assertEqual(run_shell(py_push, config=cfg)[0], "ask")
 
-    def test_r6_volume_allow_move_into_vs_delete(self):
-        """R6: allow moving local files INTO configured allowMoveInto folder; deny deletes or moves OUT."""
+    def test_protected_volume_and_path_moves_allowed_deletes_ask(self):
+        """Moves/renames on protected volumes and paths are allowed in any direction; deletes prompt (ask)."""
         cfg = self.make_media_cfg()
-        self.assertIsNone(
-            run_shell(r'Move-Item -Path "C:\staging\clip.mp4" -Destination "F:\Offload\Incoming\clip.mp4"', config=cfg)[0]
-        )
-        self.assertIsNone(
-            run_shell('mv /c/staging/clip.mp4 /f/Offload/Incoming/clip.mp4', config=cfg)[0]
-        )
-        self.assertIsNone(
-            run_shell('ffprobe "F:/Raw/clip.mp4" && ffmpeg -i "F:/Raw/clip.mp4" "C:/out/preview.mp4"', config=cfg)[0]
-        )
-        self.assertEqual(
-            run_shell(r'Remove-Item -Force "F:\Offload\Incoming\clip.mp4"', config=cfg)[0], "deny"
-        )
-        self.assertEqual(
-            run_shell('bash -c "rm -f /f/Raw/clip.mp4"', config=cfg)[0], "deny"
-        )
-        self.assertEqual(
-            run_shell(r'[IO.File]::Delete("F:\Raw\clip.mp4")', config=cfg)[0], "deny"
-        )
-        self.assertEqual(
-            run_shell(r'Move-Item "F:\Raw\clip.mp4" "C:\tmp\clip.mp4"', config=cfg)[0], "deny"
-        )
-        self.assertEqual(
-            run_shell(r'Move-Item "C:\staging\clip.mp4" "F:\Raw\clip.mp4"', config=cfg)[0], "deny"
-        )
-        self.assertEqual(
-            run_shell(r'Remove-Item "G:\Shared drives\Org-Drive\report.docx"', config=cfg)[0], "deny"
-        )
+        for allowed in (
+            # Moves onto, off, and within protected volumes (regardless of deprecated allowMoveInto)
+            r'Move-Item -Path "C:\staging\clip.mp4" -Destination "F:\Offload\Incoming\clip.mp4"',
+            r'Move-Item "C:\staging\clip.mp4" "F:\Raw\clip.mp4"',
+            r'Move-Item "F:\Raw\clip.mp4" "C:\tmp\clip.mp4"',
+            r'Move-Item "F:\Raw\clip.mp4" "F:\Sorted\clip.mp4"',
+            'mv /c/staging/clip.mp4 /f/Offload/Incoming/clip.mp4',
+            'mv /c/staging/clip.mp4 /f/Raw/clip.mp4',
+            'mv /f/Raw/clip.mp4 /c/tmp/clip.mp4',
+            'mv /f/Raw/clip.mp4 /f/Sorted/clip.mp4',
+            # Renames on protected volumes
+            r'Rename-Item -Path "F:\Raw\clip.mp4" -NewName "clip_v2.mp4"',
+            r'ren "F:\Raw\clip.mp4" "clip_v2.mp4"',
+            # .NET, Python, and Node moves/renames on protected volumes
+            r'[IO.File]::Move("F:\Raw\clip.mp4", "F:\Raw\clip_v2.mp4")',
+            r'[IO.File]::Move("F:\Raw\clip.mp4", "C:\tmp\clip.mp4")',
+            r'[IO.Directory]::Move("C:\staging\shoot", "F:\Raw\shoot")',
+            "python -c \"import shutil; shutil.move('F:/Archive/old', 'C:/x')\"",
+            "python -c \"import os; os.rename('F:/Raw/a.mp4', 'F:/Raw/b.mp4')\"",
+            "python -c \"import os; os.replace('C:/staging/a.mp4', 'F:/Raw/a.mp4')\"",
+            "node -e \"require('fs').renameSync('F:/Raw/a.mp4', 'F:/Raw/b.mp4')\"",
+            "node -e \"require('fs').promises.rename('F:/Raw/a.mp4', 'C:/tmp/a.mp4')\"",
+            # Moves/renames on protected paths
+            r'Move-Item "G:\Shared drives\Org-Drive\draft.docx" "G:\Shared drives\Org-Drive\final.docx"',
+            r'Rename-Item -Path "G:\Shared drives\Org-Drive\draft.docx" -NewName "final.docx"',
+            'mv "G:/Shared drives/Org-Drive/draft.docx" "C:/tmp/draft.docx"',
+            # Normal read/transcode commands
+            'ffprobe "F:/Raw/clip.mp4" && ffmpeg -i "F:/Raw/clip.mp4" "C:/out/preview.mp4"',
+        ):
+            self.assertIsNone(run_shell(allowed, config=cfg)[0], allowed)
+
+        for ask_cmd in (
+            'rm -f /f/Raw/clip.mp4',
+            'bash -c "rm -f /f/Raw/clip.mp4"',
+            'rmdir "F:/Raw/empty"',
+            r'del "F:\Raw\clip.mp4"',
+            r'Remove-Item -Force "F:\Offload\Incoming\clip.mp4"',
+            r'Get-ChildItem "F:\Raw" | Remove-Item -Force',
+            r'[IO.File]::Delete("F:\Raw\clip.mp4")',
+            r'[IO.Directory]::Delete("F:\Raw\old", $true)',
+            "python -c \"import os; os.remove('F:/Raw/clip.mp4')\"",
+            "python -c \"import shutil; shutil.rmtree('F:/Raw/old')\"",
+            "node -e \"require('fs').rmSync('F:/Raw/clip.mp4')\"",
+            r'Remove-Item "G:\Shared drives\Org-Drive\report.docx"',
+        ):
+            dec, reason = run_shell(ask_cmd, config=cfg)
+            self.assertEqual(dec, "ask", ask_cmd)
+            self.assertIn("Approve only if you asked for this deletion", reason, ask_cmd)
+
+    def test_deny_beats_ask_when_combining_protected_and_system_targets(self):
+        """Strictest verdict wins: combining a protected-volume delete with a system/cred delete still denies."""
+        cfg = self.make_media_cfg()
+        for cmd in (
+            "rm -f F:/Archive/a.txt ~/.ssh/config",
+            "rm -f F:/Archive/a.txt && rm -rf ~/.ssh",
+            r'[IO.File]::Delete("F:\Archive\a.txt"); [IO.File]::Delete("C:\Windows\System32\cmd.exe")',
+            "python -c \"import os, shutil; os.remove('F:/Archive/a.txt'); shutil.rmtree('~/.ssh')\"",
+            "python -c \"import os, shutil; os.remove('F:/Archive/a.txt'); shutil.move('C:/Windows/win.ini', 'C:/tmp/win.ini')\"",
+        ):
+            self.assertEqual(run_shell(cmd, config=cfg)[0], "deny", cmd)
 
     def test_a4_repo_override_token(self):
         """A4: repo guard-paths.json honors configured overrideToken when present."""
@@ -186,7 +238,7 @@ class ProtectedPathsAndVolumesTests(unittest.TestCase):
             repo_override_token="REPO_FILE_OVERRIDE:",
         )
         self.assertEqual(
-            run_shell(r'Remove-Item "G:\Shared drives\Project-Drive\old.docx"', config=cfg)[0], "deny"
+            run_shell(r'Remove-Item "G:\Shared drives\Project-Drive\old.docx"', config=cfg)[0], "ask"
         )
         self.assertIsNone(
             run_shell(r'Remove-Item "G:\Shared drives\Project-Drive\old.docx" # REPO_FILE_OVERRIDE: approved cleanup', config=cfg)[0]

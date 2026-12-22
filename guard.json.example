@@ -2,9 +2,8 @@
   "protectedVolumes": [
     {
       "label": "ARCHIVE_DRIVE_LABEL",
-      "allowMoveInto": [
-        "Inbox/Offload"
-      ]
+      "allowMoveInto": [],
+      "_allowMoveIntoDeprecated": "Deprecated: moves and renames on protected volumes are allowed in any direction; only deletes prompt for approval. Still parsed for backwards compatibility."
     }
   ],
   "protectedPaths": [

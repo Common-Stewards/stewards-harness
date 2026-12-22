@@ -134,7 +134,7 @@ def get_volume_labels():
 class ProtectedVolume:
     label: str
     root: str  # normalized drive root e.g. 'f:/'
-    allow_move_into: list = field(default_factory=list)
+    allow_move_into: list = field(default_factory=list)  # deprecated; kept so legacy guard.json configs still load
 
 
 @dataclass
@@ -1870,6 +1870,8 @@ def _extract_move_src_dst(head, tokens):
 
 
 def _check_delete_targets(targets, head, folder, config, raw_for_override):
+    """Deny deletes on system/credential roots; ask on configured protected volumes/paths."""
+    pending_ask = (None, "")
     for tgt in targets:
         kind, label, _ = _match_protected_target(tgt, folder, config)
         if not kind:
@@ -1878,35 +1880,25 @@ def _check_delete_targets(targets, head, folder, config, raw_for_override):
             continue
         if kind == "repo_path" and _has_override_token(raw_for_override, config):
             continue
-        return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
-    return None, ""
+        if kind == "system":
+            return "deny", f"Blocked: `{head}` targets {label}. Destructive operations on protected paths are refused."
+        if not pending_ask[0]:
+            pending_ask = (
+                "ask",
+                f"`{head}` deletes on {label}. Approve only if you asked for this deletion.",
+            )
+    return pending_ask
 
 
 def _check_move_pair(sources, dest, head, folder, config, raw_for_override):
+    """Deny moves/renames touching always-protected system/credential roots; allow on protected volumes/paths."""
     for src in sources:
         kind, label, _ = _match_protected_target(src, folder, config)
-        if kind:
-            if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                continue
+        if kind == "system":
             return "deny", f"Blocked: `{head}` moves/renames from {label}."
     if dest:
-        kind, label, vol = _match_protected_target(dest, folder, config)
-        if kind == "volume" and vol is not None:
-            dest_norm = norm_path(dest, cwd=folder)
-            m_dest = re.match(r"^/([A-Za-z])(/.*)?$", dest.strip().strip('"').strip("'"))
-            alt_dest = norm_path(f"{m_dest.group(1).upper()}:{m_dest.group(2) or '/'}") if m_dest else ""
-            if any(
-                is_under(dest_norm, allowed) or (alt_dest and is_under(alt_dest, allowed))
-                for allowed in vol.allow_move_into
-            ):
-                return None, ""
-            return (
-                "deny",
-                f"Blocked: `{head}` destination targets {label} outside configured allowMoveInto folders.",
-            )
-        elif kind:
-            if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                return None, ""
+        kind, label, _ = _match_protected_target(dest, folder, config)
+        if kind == "system":
             return "deny", f"Blocked: `{head}` destination targets {label}."
     return None, ""
 
@@ -1917,10 +1909,21 @@ def _is_remote_rclone_spec(target):
 
 
 def check_destructive_and_protected(command, cwd, config, raw_original_command=None):
-    """Return ('deny', reason) if command performs destructive ops on system/protected targets."""
+    """Return ('deny'|'ask'|None, reason) for destructive/move ops on system or protected targets.
+
+    Always-protected system/credential roots return 'deny' for both moves and deletes.
+    Configured protected volumes/paths return 'ask' for deletes and allow moves/renames.
+    Strictest verdict across segments wins ('deny' > 'ask' > None).
+    """
     raw_for_override = raw_original_command if raw_original_command is not None else command
     folder = to_windows(cwd)
     pipe_gci_targets = []
+    pending_ask = (None, "")
+
+    def _record_ask(verdict):
+        nonlocal pending_ask
+        if verdict[0] == "ask" and not pending_ask[0]:
+            pending_ask = verdict
 
     for seg, next_op in iter_expanded_segments(command):
         tokens = strip_command_prefixes(tokenize_cmd(seg))
@@ -1940,15 +1943,17 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         for idx_tok, tok in enumerate(tokens[:-1]):
             if tok in WRITE_REDIR_OPS:
                 cred_verdict, cred_hit = _matches_strict_cred_dir(tokens[idx_tok + 1], folder)
-                if cred_verdict:
-                    if cred_verdict == "ask":
-                        return (
-                            "ask",
-                            f"This command appends/writes to {cred_hit}; confirm before modifying SSH known hosts.",
-                        )
+                if cred_verdict == "deny":
                     return (
                         "deny",
                         f"Blocked: shell redirection writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                    )
+                if cred_verdict == "ask":
+                    _record_ask(
+                        (
+                            "ask",
+                            f"This command appends/writes to {cred_hit}; confirm before modifying SSH known hosts.",
+                        )
                     )
 
         # Skip non-wrapper text/search segments unless piped to a shell
@@ -1963,41 +1968,55 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         if head in WRITE_CMDLET_HEADS:
             for tgt in _extract_delete_targets(head, tokens):
                 cred_verdict, cred_hit = _matches_strict_cred_dir(tgt, folder)
-                if cred_verdict:
-                    if cred_verdict == "ask":
-                        return ("ask", f"This command writes to {cred_hit}; confirm before modifying SSH known hosts.")
+                if cred_verdict == "deny":
                     return (
                         "deny",
                         f"Blocked: `{head}` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
                     )
+                if cred_verdict == "ask":
+                    _record_ask(("ask", f"This command writes to {cred_hit}; confirm before modifying SSH known hosts."))
         elif head in COPY_HEADS:
             _, copy_dest = _extract_move_src_dst(head, tokens)
             if copy_dest:
                 cred_verdict, cred_hit = _matches_strict_cred_dir(copy_dest, folder)
-                if cred_verdict:
-                    if cred_verdict == "ask":
-                        return ("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts.")
+                if cred_verdict == "deny":
                     return (
                         "deny",
                         f"Blocked: `{head}` overwrites {cred_hit}, which holds human-owned credentials or tool-approval state.",
                     )
+                if cred_verdict == "ask":
+                    _record_ask(("ask", f"This command copies over {cred_hit}; confirm before modifying SSH known hosts."))
         elif head in ("sed", "sed.exe", "gsed"):
             if any(t == "--in-place" or t.startswith("--in-place=") or (t.startswith("-") and not t.startswith("--") and "i" in t[1:]) for t in tokens[1:]):
                 for tgt in [t for t in strip_redirections(tokens)[1:] if not t.startswith("-")]:
                     cred_verdict, cred_hit = _matches_strict_cred_dir(tgt, folder)
-                    if cred_verdict:
+                    if cred_verdict == "deny":
                         return (
-                            cred_verdict,
+                            "deny",
                             f"Blocked: `sed -i` modifies {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask":
+                        _record_ask(
+                            (
+                                "ask",
+                                f"Blocked: `sed -i` modifies {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                            )
                         )
         elif head in ("dd", "dd.exe"):
             for tok in strip_redirections(tokens)[1:]:
                 if tok.lower().startswith("of="):
                     cred_verdict, cred_hit = _matches_strict_cred_dir(tok[3:], folder)
-                    if cred_verdict:
+                    if cred_verdict == "deny":
                         return (
-                            cred_verdict,
+                            "deny",
                             f"Blocked: `dd` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask":
+                        _record_ask(
+                            (
+                                "ask",
+                                f"Blocked: `dd` writes into {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                            )
                         )
 
         # Track PowerShell Get-ChildItem | ... | Remove-Item pipelines (X5)
@@ -2009,23 +2028,35 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
         if head in ("foreach-object", "foreach", "%") and pipe_gci_targets:
             if any(d in seg.lower() for d in ("remove-item", "delete(", "unlink", "rmdir", "ri ")):
                 verdict = _check_delete_targets(pipe_gci_targets, "Remove-Item", folder, config, raw_for_override)
-                if verdict[0]:
+                if verdict[0] == "deny":
                     return verdict
+                _record_ask(verdict)
             if next_op != "|":
                 pipe_gci_targets = []
             continue
 
         # .NET static File/Directory Delete or Move calls in PowerShell
         for m in re.finditer(
-            r"\[(?:System\.)?IO\.(?:File|Directory)\]::(?:Delete|Move)\s*\(([^)]+)\)", seg, re.I
+            r"\[(?:System\.)?IO\.(File|Directory)\]::(Delete|Move)\s*\(([^)]+)\)", seg, re.I
         ):
-            args = [a.strip().strip('"').strip("'") for a in m.group(1).split(",") if a.strip()]
-            for arg in args:
-                kind, label, _ = _match_protected_target(arg, folder, config)
-                if kind:
-                    if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                        continue
-                    return "deny", f"Blocked: .NET file deletion/move targets {label}."
+            io_type = m.group(1)
+            io_op = m.group(2).lower()
+            args = [a.strip().strip('"').strip("'") for a in m.group(3).split(",") if a.strip()]
+            if io_op == "move":
+                sources = args[:-1] if len(args) >= 2 else args
+                dest = args[-1] if len(args) >= 2 else ""
+                verdict = _check_move_pair(
+                    sources, dest, f"[IO.{io_type}]::Move", folder, config, raw_for_override
+                )
+                if verdict[0] == "deny":
+                    return verdict
+            else:
+                verdict = _check_delete_targets(
+                    args, f"[IO.{io_type}]::Delete", folder, config, raw_for_override
+                )
+                if verdict[0] == "deny":
+                    return verdict
+                _record_ask(verdict)
 
         # Delete commands (direct or via Get-ChildItem pipeline)
         if head in DELETE_HEADS:
@@ -2033,14 +2064,15 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             if pipe_gci_targets:
                 targets = targets + pipe_gci_targets
             verdict = _check_delete_targets(targets, head, folder, config, raw_for_override)
-            if verdict[0]:
+            if verdict[0] == "deny":
                 return verdict
+            _record_ask(verdict)
 
-        # Move / rename commands (honoring allowMoveInto on protected volumes, R6)
+        # Move / rename commands (allowed on protected volumes/paths; denied on system/credential roots)
         elif head in MOVE_HEADS:
             sources, dest = _extract_move_src_dst(head, tokens)
             verdict = _check_move_pair(sources, dest, head, folder, config, raw_for_override)
-            if verdict[0]:
+            if verdict[0] == "deny":
                 return verdict
 
         # find ... -delete / -exec rm (F4)
@@ -2055,8 +2087,9 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
             if has_delete or has_exec_del:
                 find_paths = _extract_find_paths(tokens)
                 verdict = _check_delete_targets(find_paths, "find", folder, config, raw_for_override)
-                if verdict[0]:
+                if verdict[0] == "deny":
                     return verdict
+                _record_ask(verdict)
 
         # rclone purge / delete / deletefile / sync / move (X5)
         elif head in ("rclone", "rclone.exe"):
@@ -2081,17 +2114,19 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 rargs = [a for a in pos[1:] if not _is_remote_rclone_spec(a)]
                 if rsub in ("purge", "delete", "deletefile", "rmdir", "rmdirs"):
                     verdict = _check_delete_targets(rargs, f"rclone {rsub}", folder, config, raw_for_override)
-                    if verdict[0]:
+                    if verdict[0] == "deny":
                         return verdict
+                    _record_ask(verdict)
                 elif rsub == "sync" and len(pos) >= 3 and not _is_remote_rclone_spec(pos[2]):
                     verdict = _check_delete_targets([pos[2]], "rclone sync", folder, config, raw_for_override)
-                    if verdict[0]:
+                    if verdict[0] == "deny":
                         return verdict
+                    _record_ask(verdict)
                 elif rsub == "move" and len(pos) >= 3:
                     src_l = [] if _is_remote_rclone_spec(pos[1]) else [pos[1]]
                     dst_l = "" if _is_remote_rclone_spec(pos[2]) else pos[2]
                     verdict = _check_move_pair(src_l, dst_l, "rclone move", folder, config, raw_for_override)
-                    if verdict[0]:
+                    if verdict[0] == "deny":
                         return verdict
 
         # git -C <protected> clean -f... (F4)
@@ -2112,34 +2147,31 @@ def check_destructive_and_protected(command, cwd, config, raw_original_command=N
                 rest = tokens[i + 1 :]
                 if any(a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:]) for a in rest):
                     verdict = _check_delete_targets([where], "git clean -f", folder, config, raw_for_override)
-                    if verdict[0]:
+                    if verdict[0] == "deny":
                         return verdict
+                    _record_ask(verdict)
 
         # robocopy /MIR or /PURGE, rsync --delete
         elif head in ("robocopy", "robocopy.exe"):
             low_toks = [t.lower() for t in tokens[1:]]
             if "/mir" in low_toks or "/purge" in low_toks:
                 pos = [t for t in tokens[1:] if not t.startswith("/")]
-                for tgt in pos[:2]:
-                    kind, label, _ = _match_protected_target(tgt, folder, config)
-                    if kind:
-                        if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                            continue
-                        return "deny", f"Blocked: `robocopy /MIR|/PURGE` targets {label}."
+                verdict = _check_delete_targets(pos[:2], "robocopy /MIR|/PURGE", folder, config, raw_for_override)
+                if verdict[0] == "deny":
+                    return verdict
+                _record_ask(verdict)
         elif head in ("rsync", "rsync.exe"):
             if any(t == "--delete" or t.startswith("--delete-") for t in tokens[1:]):
                 pos = [t for t in tokens[1:] if not t.startswith("-")]
-                for tgt in pos:
-                    kind, label, _ = _match_protected_target(tgt, folder, config)
-                    if kind:
-                        if kind == "repo_path" and _has_override_token(raw_for_override, config):
-                            continue
-                        return "deny", f"Blocked: `rsync --delete` targets {label}."
+                verdict = _check_delete_targets(pos, "rsync --delete", folder, config, raw_for_override)
+                if verdict[0] == "deny":
+                    return verdict
+                _record_ask(verdict)
 
         if next_op != "|":
             pipe_gci_targets = []
 
-    return None, ""
+    return pending_ask
 
 
 def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
@@ -2159,6 +2191,7 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
         (re.compile(r"(?:\bshutil\.copy\w*|\.(?:promises\.)?(?:copyFile|copyFileSync))\s*\(((?:[^()]|\([^()]*\))*)"), True),
     ]
     lit_re = re.compile(r"""(?:'([^']{1,300})'|"([^"]{1,300})")""")
+    pending_ask = (None, "")
     for lang, code in snippets:
         for expr_re, use_last_lit in write_target_exprs:
             for wm in expr_re.finditer(code):
@@ -2168,10 +2201,15 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
                 target_lits = [expr_lits[-1]] if use_last_lit else [expr_lits[0]]
                 for lit in target_lits:
                     cred_verdict, cred_hit = _matches_strict_cred_dir(lit, cwd)
-                    if cred_verdict:
+                    if cred_verdict == "deny":
                         return (
-                            cred_verdict,
+                            "deny",
                             f"Blocked: inline `{lang}` file write targets {cred_hit}, which holds human-owned credentials or tool-approval state.",
+                        )
+                    if cred_verdict == "ask" and not pending_ask[0]:
+                        pending_ask = (
+                            "ask",
+                            f"This inline `{lang}` write targets {cred_hit}; confirm before modifying SSH known hosts.",
                         )
         has_del = bool(fs_del_re.search(code))
         has_move = bool(fs_move_re.search(code))
@@ -2179,30 +2217,20 @@ def check_interpreter_snippets(snippets, cwd, config, raw_original_command=""):
             continue
         lits = [a or b for a, b in lit_re.findall(code) if (a or b)]
         if has_del:
-            for lit in lits:
-                kind, label, _ = _match_protected_target(lit, cwd, config)
-                if kind:
-                    if kind == "repo_path" and _has_override_token(raw_original_command, config):
-                        continue
-                    return (
-                        "deny",
-                        f"Blocked: inline `{lang}` destructive filesystem call targets {label}.",
-                    )
-        if has_move and len(lits) >= 2:
-            verdict = _check_move_pair([lits[0]], lits[1], f"{lang} move", cwd, config, raw_original_command)
-            if verdict[0]:
+            verdict = _check_delete_targets(lits, lang, cwd, config, raw_original_command)
+            if verdict[0] == "deny":
                 return verdict
-        elif has_move:
+            if verdict[0] == "ask" and not pending_ask[0]:
+                pending_ask = verdict
+        if has_move:
             for lit in lits:
                 kind, label, _ = _match_protected_target(lit, cwd, config)
-                if kind:
-                    if kind == "repo_path" and _has_override_token(raw_original_command, config):
-                        continue
+                if kind == "system":
                     return (
                         "deny",
                         f"Blocked: inline `{lang}` move/rename call targets {label}.",
                     )
-    return None, ""
+    return pending_ask
 
 
 # ------------------------------------------------------------------ shared-checkout guard (R7, A2)

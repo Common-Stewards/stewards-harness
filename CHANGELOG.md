@@ -2,6 +2,15 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.6.1
+
+- **`team-harness` 0.6.1 — Protected volumes/paths: allow moves and prompt (`ask`) on deletes.**
+  - Moves and renames (`mv`, `Move-Item`, `Rename-Item`, `ren`, `.NET [IO.File|Directory]::Move`, Python `shutil.move`/`os.rename`/`os.replace`, Node `rename`/`renameSync`, `rclone move`) on config-declared `protectedVolumes` and `protectedPaths` are now allowed in any direction (onto, off, or within the drive/path).
+  - Deletes on config-declared `protectedVolumes` and `protectedPaths` (`rm`, `rmdir`, `del`, `Remove-Item`, `Get-ChildItem | Remove-Item`, `.NET [IO.File|Directory]::Delete`, Python `os.remove`/`shutil.rmtree`, Node `rm`/`unlink`, `find -delete`/`-exec`, `rclone purge|delete|sync`, `git clean -f`, `robocopy /MIR|/PURGE`, `rsync --delete`) now return `ask` instead of `deny`, so each deletion requires explicit approval in the permission prompt (and stays blocked in unattended runs).
+  - Always-protected system and credential roots (`kind == "system"`, e.g. `C:/Windows`, `/`, `~`, `~/.ssh`, `~/.claude*`, `~/.codex*`, `~/.grokbot*`, `~/.gemini/config`) remain hard-denied (`deny`) for both moves and deletes, and `deny` continues to beat `ask` across multi-target or compound commands.
+  - Deprecated `allowMoveInto` in `guard.json` (still parsed so existing configs continue to load without errors; documented as deprecated in `guard.json.example` and `README.md`).
+  - Credential-directory protections, shared-checkout rules, `gh auth switch`, `rclone` remote handling, and `.claude/guard-paths.json` override tokens are unchanged.
+
 ## 0.6.0
 
 Streamlined against Anthropic's "Unhobbling agent harnesses" (claude.dev, 2026-12-08): remove structure current models no longer need, keep approvals, hard limits and boundary tools.

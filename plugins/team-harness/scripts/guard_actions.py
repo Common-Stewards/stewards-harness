@@ -6,11 +6,12 @@ team-harness plugin (see `hooks/hooks.json`). It reads the hook's JSON on stdin 
 
 - **ask**: the call waits for a person to approve it in the chat. In a run nobody is watching (a scheduled
   task, `claude -p`, an unattended worker) there is no one to ask, so Claude Code refuses the call. Used for
-  sending, posting, publishing, sharing, inviting, deleting, pushing to the default branch, production
-  deploys, making a repository public, `gh auth switch`, and wrapped forms of those commands.
-- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), destructive filesystem operations
-  on system roots or config-declared protected paths/volumes, undecodable `-EncodedCommand` / base64 `iex`,
-  and branch mutations inside an opted-in shared checkout (never inside a worktree).
+  sending, posting, publishing, sharing, inviting, deleting (including deletes on config-declared protected
+  paths/volumes), pushing to the default branch, production deploys, making a repository public,
+  `gh auth switch`, and wrapped forms of those commands.
+- **deny**: refused everywhere. Used for ad-platform writes (no spend cap), destructive or move/rename
+  filesystem operations on always-protected system/credential roots, undecodable `-EncodedCommand` / base64
+  `iex`, and branch mutations inside an opted-in shared checkout (never inside a worktree).
 - nothing: the call goes ahead. Reads, drafts and ordinary edits are not slowed down.
 
 Fails open on any unexpected bug in the guard itself, so a broken guard never locks out chats.

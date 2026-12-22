@@ -8,7 +8,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 
 | Plugin | Version | License | What it provides |
 |---|---|---|---|
-| **`team-harness`** | `0.6.0` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
+| **`team-harness`** | `0.6.1` | Apache-2.0 | Workflow skills (`wrap-up`, `review-change`, `triage-prs`, `lead-project`, `improve-harness`, `check-skills`, `local-llm`), `templates/arch-convergence-goal.md`, read-only `reviewer` agent (`model: inherit`), fail-open `SessionStart` Python/`guard.json` diagnostics (`check_python_env.py`), P5 §6 skill anti-bypass linter (`check_skills.py`), and Windows-hardened `PreToolUse` action & assistant-CLI guard (`guard_actions.py` + `unwrap.py`). |
 | **`skill-shell-guard`** | `0.1.0` | Apache-2.0 | Isolated `PreSkillShellCommand` allowlist blocking unsafe inline skill shell preprocessors (requires Claude Code `v2.1.332+`). Kept separate so older Desktop bundles (`< v2.1.332`) never lose `team-harness`. |
 | **`ambition-kit`** | `0.6.0` | Apache-2.0 | `kickoff-and-red-team` skill: a short kickoff brief (the job behind the request, a measurable target, what is computed vs judged vs approved, unfamiliar-domain constraints) and one adversarial review before handoff; `templates/kickoff-rubric.md` and `templates/decision-tape.md`. |
 | **`doc-deliverables`** | `0.5.1` | Apache-2.0 | Dedicated `docx`, `xlsx`, `pdf` (`FORMS.md`, `REFERENCE.md`), and `writing-two-pass` (Diagnose -> Reconstruct with deterministic fact-preservation and edit-distance checks via `validate_prose.py`) authoring/QA skills adapted for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
@@ -38,7 +38,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
    }
    ```
 
-3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels (`allowMoveInto` keeps approved archive moves working), protected paths, and shared checkouts.
+3. For per-machine drive/path protection, copy [`guard.json.example`](guard.json.example) to `${CLAUDE_CONFIG_DIR:-~/.claude}/guard.json` and customize volume labels, protected paths, and shared checkouts. Moves and renames on protected volumes and paths are allowed in any direction; deletes prompt for explicit approval (`ask`), while always-protected system and credential roots stay hard-denied (`deny`). (`allowMoveInto` is deprecated and redundant, though still parsed so existing configs keep loading.)
 4. For optional repo-owned protected paths with an explicit override token, add `.claude/guard-paths.json`:
 
    ```json
