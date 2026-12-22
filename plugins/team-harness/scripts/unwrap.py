@@ -3367,13 +3367,9 @@ def _check_python_ast_snippet(code, cwd, config, raw_original_command, branch_of
             return
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             saved_env = dict(env)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-                for arg in list(node.args.posonlyargs) + list(node.args.args) + list(node.args.kwonlyargs):
-                    env.pop(arg.arg, None)
-                if node.args.vararg:
-                    env.pop(node.args.vararg.arg, None)
-                if node.args.kwarg:
-                    env.pop(node.args.kwarg.arg, None)
+            # Clear outer env so deferred references to mutable globals fall back conservatively to all literals,
+            # while local assignments inside the body still resolve cleanly and never leak back out.
+            env.clear()
             for child in ast.iter_child_nodes(node):
                 _visit(child)
                 if verdict[0] == "deny":

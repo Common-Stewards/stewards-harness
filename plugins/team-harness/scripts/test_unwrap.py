@@ -685,6 +685,7 @@ class AssistantCliAndCredentialGuardTests(unittest.TestCase):
             "python -c \"import os; p = 'C:/Windows/win.ini'\nfor item in []: p = 'tmp.txt'\nos.remove(p)\"",
             "python -c \"import os; p = 'tmp.txt'\nfor i in range(2):\n    os.remove(p)\n    p = 'C:/Windows/win.ini'\"",
             "python -c \"import os; p = 'C:/Windows/win.ini'\ndef helper():\n    p = 'tmp.txt'\nos.remove(p)\"",
+            "python -c \"import os\np = 'tmp.txt'\ndef cleanup():\n    os.remove(p)\np = 'C:/Windows/win.ini'\ncleanup()\"",
             "python -c \"import shutil; shutil.copymode('local.txt', '~/.ssh/config')\"",
             "python -c \"import os; delete = os.remove; delete('C:/Windows/win.ini')\"",
             "ruby -e \"File.unlink('tmp.txt', 'C:/Windows/win.ini')\"",
