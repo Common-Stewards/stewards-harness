@@ -28,6 +28,7 @@ Copy this file to `.claude/harness.md` in the project and fill it in. The shared
 
 - **Mode:** `<validated-auto | owner-only>`
 - **Owner-gated paths:** `.github/workflows/`, `.claude/harness.md`, `<add repo-specific guard/hook prefixes or globs>`
+- **Max auto-merge diff:** `<optional byte/KB limit, default 120KB, max 500KB>`
 - **May merge without the owner once the check and a fresh-eyes review pass:** `<list the kinds of change, e.g. data, docs, draft content>`
 - **Always waits for the owner:** `<list, e.g. owner-gated paths, anything that publishes, sends or deploys to production>`
 - **Closing pull requests, deleting branches or worktrees:** `<owner only | allowed when ...>`
