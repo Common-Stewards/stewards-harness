@@ -94,14 +94,19 @@ def _ver_key(v):
 
 
 def load_brand(spec, spec_path, brand_override=None):
-    """Merge optional brand profile JSON over neutral built-in defaults."""
+    """Merge optional brand profile JSON over neutral built-in defaults.
+
+    CLI --brand paths resolve relative to the current working directory;
+    a spec's "brand_profile" field resolves relative to the spec file's folder.
+    """
     brand = copy.deepcopy(DEFAULT_BRAND)
-    raw = brand_override or spec.get("brand_profile")
-    if not raw:
+    if brand_override:
+        p = os.path.abspath(brand_override)
+    elif spec.get("brand_profile"):
+        raw = spec["brand_profile"]
+        p = raw if os.path.isabs(raw) else os.path.join(os.path.dirname(os.path.abspath(spec_path)), raw)
+    else:
         return brand, None
-    p = raw
-    if not os.path.isabs(p):
-        p = os.path.join(os.path.dirname(os.path.abspath(spec_path)), p)
     if not os.path.isfile(p):
         return brand, f"missing brand profile: {p}"
     with open(p, encoding="utf8") as fh:
@@ -128,7 +133,8 @@ def prepare(path, brand_override=None, measure_fn=None):
     bad, notes = [], []
     brand, brand_err = load_brand(s, path, brand_override=brand_override)
     if brand_err:
-        bad.append(brand_err)
+        print("FAIL " + brand_err)
+        return 1
     s["_brand"] = brand
     if not s.get("project_folder") and brand.get("project_folder"):
         s["project_folder"] = brand["project_folder"]

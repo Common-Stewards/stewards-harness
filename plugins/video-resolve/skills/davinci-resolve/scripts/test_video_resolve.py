@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import tempfile
 from contextlib import redirect_stdout
 
@@ -26,13 +27,30 @@ def _fake_measure(text, size, _weight):
     return len(text) * size * 0.55
 
 
+def _write_brand(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf8") as fh:
+        json.dump({
+            "name": "Example Org",
+            "project_folder": "01_Example",
+            "font_family": "Example Sans",
+            "font_files": {"bold": "Brand-Bold.ttf", "medium": "Brand-Medium.ttf"},
+            "text_metrics": {"scale": 1.15, "line_spacing": 1.07, "drop": 0.62},
+            "text_color": [0.95, 0.96, 0.88],
+            "box_alpha": 0.9,
+            "default_theme": "forest",
+            "themes": {"forest": [0.2, 0.3, 0.15], "river": [0.16, 0.19, 0.26]},
+        }, fh)
+
+
 def test_prepare_with_brand_profile():
     with tempfile.TemporaryDirectory() as td:
         fonts_dir = os.path.join(td, "fonts")
         out_dir = os.path.join(td, "out")
         chk_dir = os.path.join(td, "check")
         media_dir = os.path.join(td, "media")
-        for d in (fonts_dir, out_dir, chk_dir, media_dir):
+        spec_dir = os.path.join(td, "nested", "examples")
+        for d in (fonts_dir, out_dir, chk_dir, media_dir, spec_dir):
             os.makedirs(d)
         for fn in ("Brand-Bold.ttf", "Brand-Medium.ttf"):
             with open(os.path.join(fonts_dir, fn), "wb") as fh:
@@ -40,24 +58,12 @@ def test_prepare_with_brand_profile():
         clip_a = os.path.join(media_dir, "clipA.mp4")
         with open(clip_a, "wb") as fh:
             fh.write(b"dummy")
-        brand_path = os.path.join(td, "brand.json")
-        with open(brand_path, "w", encoding="utf8") as fh:
-            json.dump({
-                "name": "Example Org",
-                "project_folder": "01_Example",
-                "font_family": "Example Sans",
-                "font_files": {"bold": "Brand-Bold.ttf", "medium": "Brand-Medium.ttf"},
-                "text_metrics": {"scale": 1.15, "line_spacing": 1.07, "drop": 0.62},
-                "text_color": [0.95, 0.96, 0.88],
-                "box_alpha": 0.9,
-                "default_theme": "forest",
-                "themes": {"forest": [0.2, 0.3, 0.15], "river": [0.16, 0.19, 0.26]},
-            }, fh)
+        brand_path = os.path.join(td, "video", "brand.json")
+        _write_brand(brand_path)
 
-        valid = {
+        base_spec = {
             "project": "2026-12 Demo Reel",
             "timeline": "Demo reel v1",
-            "brand_profile": "brand.json",
             "theme": "river",
             "width": 1080,
             "height": 1920,
@@ -80,22 +86,47 @@ def test_prepare_with_brand_profile():
             ],
             "markers": [{"t": 0.0, "color": "Blue", "name": "LUT", "note": "Apply input LUT"}],
         }
-        sp = os.path.join(td, "spec.json")
-        with open(sp, "w", encoding="utf8") as fh:
-            json.dump(valid, fh)
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = prep.prepare(sp, measure_fn=_fake_measure)
-        assert rc == 0, buf.getvalue()
-        ready = os.path.join(td, "spec.ready.json")
-        with open(ready, encoding="utf8") as fh:
-            rd = json.load(fh)
-        assert rd["project_folder"] == "01_Example"
-        assert rd["_brand"]["font_family"] == "Example Sans"
-        assert rd["markers"][0]["frame"] == 100
 
-        # Invalid spec catches theme, check_dir overlap, consent, track overlap, mixed-zero keep_clear, right rail, diagonal arrow
-        bad = json.loads(json.dumps(valid))
+        prev_cwd = os.getcwd()
+        try:
+            os.chdir(td)  # Run from repo root, different from spec_dir!
+
+            # 1. Relative --brand resolved from CWD
+            sp_cli = os.path.join(spec_dir, "spec_cli.json")
+            with open(sp_cli, "w", encoding="utf8") as fh:
+                json.dump(base_spec, fh)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp_cli, brand_override="video/brand.json", measure_fn=_fake_measure)
+            assert rc == 0, buf.getvalue()
+            with open(os.path.join(spec_dir, "spec_cli.ready.json"), encoding="utf8") as fh:
+                rd = json.load(fh)
+            assert rd["project_folder"] == "01_Example"
+            assert rd["_brand"]["font_family"] == "Example Sans"
+            assert rd["markers"][0]["frame"] == 100
+
+            # 2. Relative brand_profile in spec resolved from spec_dir (while CWD is td!)
+            spec_rel = dict(base_spec, brand_profile="../../video/brand.json")
+            sp_rel = os.path.join(spec_dir, "spec_rel.json")
+            with open(sp_rel, "w", encoding="utf8") as fh:
+                json.dump(spec_rel, fh)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp_rel, measure_fn=_fake_measure)
+            assert rc == 0, buf.getvalue()
+
+            # 3. Missing brand profile fails immediately with ONLY that error (no cascade theme/font FAILs)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp_cli, brand_override="video/does-not-exist.json", measure_fn=_fake_measure)
+            out_missing = buf.getvalue().strip().splitlines()
+            assert rc == 1
+            assert len(out_missing) == 1 and out_missing[0].startswith("FAIL missing brand profile:"), out_missing
+        finally:
+            os.chdir(prev_cwd)
+
+        # 4. Invalid spec catches theme, check_dir overlap, consent, track overlap, mixed-zero keep_clear, right rail, diagonal arrow
+        bad = json.loads(json.dumps(dict(base_spec, brand_profile="../../video/brand.json")))
         bad["theme"] = "neon"
         bad["check_dir"] = os.path.join(out_dir, "nested")
         bad["clips"][0]["who_is_in_frame"] = "workshop guest child"
@@ -105,7 +136,7 @@ def test_prepare_with_brand_profile():
         bad["labels"][1]["at"] = [700, 1200]
         bad["labels"][1]["body"] = "Wide label hitting right rail"
         bad["labels"][1]["arrow"] = [[720, None], [800, 1100]]
-        bad_sp = os.path.join(td, "bad.json")
+        bad_sp = os.path.join(spec_dir, "bad.json")
         with open(bad_sp, "w", encoding="utf8") as fh:
             json.dump(bad, fh)
         buf = io.StringIO()
@@ -146,22 +177,68 @@ def test_audit_classification():
         txt = buf.getvalue()
         assert rc == 0
         assert "Read-only audit: nothing deleted." in txt
-        # Verify nothing was deleted
         assert os.path.isfile(os.path.join(td, "v2/work/pictures.mp4"))
         assert os.path.isfile(os.path.join(td, "1 - Originals/raw.mp4"))
 
 
+def test_template_group_lua_generation():
+    cfg = bld._brand_cfg({"_brand": prep.DEFAULT_BRAND, "theme": "default"})
+    s = {"width": 1080, "height": 1920}
+    lbl_with_title = {
+        "name": "L1", "frames": [0, 100], "box": [60, 320, 660, 520],
+        "title": "Hello Title", "body": "Line 1\nLine 2",
+        "title_y": 350, "body_y": 418, "size": 41, "arrow": [[200, 520], [200, 640]],
+    }
+    lua1 = bld._build_label_comp_lua(lbl_with_title, s, cfg)
+    assert "Template = GroupOperator {" in lua1
+    for disp in ("Title", "Text", "Title size", "Text size", "Box width", "Box height", "Title position", "Text position"):
+        assert f'Name = "{disp}"' in lua1, f"missing published input {disp}"
+    assert "Box_Shape = RectangleMask" in lua1
+    assert 'Expression = "Point(' in lua1 and "+ Width / 2" in lua1 and "- Height / 2)" in lua1
+
+    lbl_no_title = {
+        "name": "L2", "frames": [100, 200], "box": [60, 1280, 600, 1400],
+        "body": "Body only", "title_y": 1310, "body_y": 1310, "size": 46, "arrow": [],
+    }
+    lua2 = bld._build_label_comp_lua(lbl_no_title, s, cfg)
+    assert "TITLE_TEXT" not in lua2
+    for omitted in ('Name = "Title"', 'Name = "Title size"', 'Name = "Title position"'):
+        assert omitted not in lua2, f"unexpected title input {omitted}"
+    for disp in ("Text", "Text size", "Box width", "Box height", "Text position"):
+        assert f'Name = "{disp}"' in lua2
+
+
+class _MockInputPort:
+    def __init__(self, connected=None):
+        self._connected = connected
+
+    def GetConnectedOutput(self):
+        return self._connected
+
+
 class _MockTool:
-    def __init__(self, kind, name=""):
+    def __init__(self, kind, name="", styled_text=""):
         self.kind = kind
         self.Name = name or kind
         self.Output = f"{self.Name}.Out"
         self.Mask = f"{self.Name}.Mask"
-        self.StyledText = {}
+        self.StyledText = {0: styled_text} if styled_text else {}
+        self._input_port = _MockInputPort(None)
+
+    @property
+    def Input(self):
+        return self._input_port
+
+    @Input.setter
+    def Input(self, val):
+        self._input_port = _MockInputPort(val)
 
     def SetAttrs(self, d):
         if "TOOLS_Name" in d:
             self.Name = d["TOOLS_Name"]
+
+    def FindMainOutput(self, _idx):
+        return f"{self.Name}.MainOutput1"
 
     def Delete(self):
         pass
@@ -180,14 +257,18 @@ class _MockTool:
 
 
 class _MockComp:
-    def __init__(self):
+    def __init__(self, lua_text=None):
         self.tools = [_MockTool("MediaIn"), _MockTool("MediaOut")]
+        if lua_text is not None:
+            self.tools = [_MockTool("GroupOperator", "Template"), _MockTool("MediaOut", "MediaOut1")]
+            for op in ("TITLE_TEXT", "BODY_TEXT"):
+                m = re.search(rf"{op}\s*=\s*TextPlus\s*\{{.*?StyledText\s*=\s*Input\s*\{{\s*Value\s*=\s*\"((?:[^\"\\]|\\.)*)\"", lua_text, re.S)
+                if m:
+                    val = m.group(1).replace("\\n", "\n").replace('\\"', '"').replace("\\\\", "\\")
+                    self.tools.append(_MockTool("TextPlus", op, val))
 
-    def Lock(self):
-        pass
-
-    def Unlock(self):
-        pass
+    def Lock(self): pass
+    def Unlock(self): pass
 
     def AddTool(self, kind, *_):
         t = _MockTool(kind)
@@ -203,17 +284,14 @@ class _MockComp:
     def GetToolList(self, _, kind):
         return {i: t for i, t in enumerate(self.tools) if t.kind == kind}
 
-    def XYPath(self):
-        return _MockTool("XYPath")
-
-    def BezierSpline(self):
-        return _MockTool("BezierSpline")
+    def XYPath(self): return _MockTool("XYPath")
+    def BezierSpline(self): return _MockTool("BezierSpline")
 
 
 class _MockItem:
-    def __init__(self, name, start, end, mpi=None):
+    def __init__(self, name, start, end, mpi=None, with_comp=False):
         self._name, self._start, self._end, self._mpi = name, start, end, mpi
-        self._comp = _MockComp()
+        self._comps = [("Composition 1", _MockComp())] if with_comp else []
 
     def GetName(self): return self._name
     def SetName(self, n): self._name = n
@@ -221,9 +299,27 @@ class _MockItem:
     def GetEnd(self): return self._end
     def SetEnd(self, e): self._end = e
     def SetFades(self, _): return True
-    def GetFusionCompByIndex(self, _): return self._comp
-    def AddFusionComp(self): return self._comp
     def GetMediaPoolItem(self): return self._mpi
+    def GetFusionCompNameList(self): return [n for n, _ in self._comps]
+
+    def GetFusionCompByIndex(self, idx):
+        return self._comps[idx - 1][1] if 1 <= idx <= len(self._comps) else None
+
+    def AddFusionComp(self):
+        c = _MockComp()
+        self._comps.append((f"Composition {len(self._comps) + 1}", c))
+        return c
+
+    def ImportFusionComp(self, path):
+        with open(path, encoding="utf8") as fh:
+            lua = fh.read()
+        c = _MockComp(lua_text=lua)
+        self._comps.append((f"Composition {len(self._comps) + 1}", c))
+        return c
+
+    def DeleteFusionCompByName(self, name):
+        self._comps = [(n, c) for n, c in self._comps if n != name]
+        return True
 
     def SetPosition(self, d):
         dur = self._end - self._start
@@ -240,8 +336,7 @@ class _MockClip:
     def GetClipProperty(self, k):
         return self._path if k == "File Path" else (self._kind if k == "Type" else "")
 
-    def GetName(self):
-        return self._name
+    def GetName(self): return self._name
 
 
 class _MockFolder:
@@ -279,7 +374,7 @@ class _MockTimeline:
         return True
 
     def InsertFusionTitleIntoTimeline(self, _):
-        it = _MockItem("Text+", self.GetEndFrame() + 48, self.GetEndFrame() + 168)
+        it = _MockItem("Text+", self.GetEndFrame() + 48, self.GetEndFrame() + 168, with_comp=True)
         self.tracks["video"][max(self.tracks["video"])].append(it)
         return it
 
@@ -492,7 +587,7 @@ def test_build_verify_rollback_and_cleanup():
             "fonts": fonts_dir,
             "zero": 0,
             "clips": [{"file": clip_a, "src": [0, 120], "src_fps": 23.976, "at": 0}],
-            "labels": [{"name": "L1", "t": [0.5, 3.0], "at": [60, 300], "body": "Hello"}],
+            "labels": [{"name": "L1", "t": [0.5, 3.0], "at": [60, 300], "title": "My Title", "body": "Hello"}],
         }
         sp1 = os.path.join(td, "v1.json")
         with open(sp1, "w", encoding="utf8") as fh:
@@ -507,11 +602,31 @@ def test_build_verify_rollback_and_cleanup():
         assert not os.path.exists(stale)
         assert r.pm.cur_folder == "01_Client"
 
+        # Old default comp deleted; only imported comp remains with MediaOut connected & title captured
+        lbl_item = r.pm.cur.cur_tl.tracks["video"][2][0]
+        assert len(lbl_item.GetFusionCompNameList()) == 1
+        rows = bld.describe(r.pm.cur.cur_tl)
+        lbl_row = [row for row in rows if row[2] == "L1"][0]
+        assert lbl_row[6] == "My Title" and lbl_row[7] == "Hello" and lbl_row[8] is True
+
         v1 = bld.verify(r, ready1)
-        assert v1["same"] is True and v1["missing"] == []
+        assert v1["same"] is True and v1["missing"] == [] and v1["disconnected"] == []
         assert "zz import test - 2026-12 Demo" in r.pm.closed
         assert "zz import test - 2026-12 Demo" in r.pm.deleted
 
+        # Disconnecting MediaOut must make verify() fail
+        comp = lbl_item.GetFusionCompByIndex(1)
+        mo = comp.FindToolByID("MediaOut")
+        saved_out = mo.Input.GetConnectedOutput()
+        mo.Input = None
+        try:
+            bld.verify(r, ready1)
+            assert False, "expected verify() to fail when MediaOut is disconnected"
+        except AssertionError as exc:
+            assert "disconnected MediaOut" in str(exc)
+        mo.Input = saved_out
+
+        # Reuse project for v2
         spec_v2 = dict(spec_v1, timeline="Demo v2", reuse_project=True)
         sp2 = os.path.join(td, "v2.json")
         with open(sp2, "w", encoding="utf8") as fh:
@@ -547,5 +662,6 @@ def test_build_verify_rollback_and_cleanup():
 if __name__ == "__main__":
     test_prepare_with_brand_profile()
     test_audit_classification()
+    test_template_group_lua_generation()
     test_build_verify_rollback_and_cleanup()
     print("OK    test_video_resolve passed")

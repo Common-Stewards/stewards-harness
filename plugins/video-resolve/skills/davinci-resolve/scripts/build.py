@@ -1,13 +1,14 @@
 """Build a whole timeline in DaVinci Resolve from SPEC.ready.json. Runs inside Resolve (see SKILL.md).
 
-build(resolve, spec)          project + versioned timeline, pans, close-ups, labels, check stills, .drp and .drt
-verify(resolve, spec)         re-imports the .drp under a test name, compares the timeline, closes & deletes test project
+build(resolve, spec)          project + versioned timeline, pans, close-ups, editable Template labels, check stills, .drp and .drt
+verify(resolve, spec)         re-imports the .drp under a test name, compares title/body and MediaOut wiring, closes & deletes test project
 cleanup_scratch(spec)         removes current-run scratch (SPEC.ready.json + loose check_dir/*.jpg), never touches deliverables
 Never renders video and never deletes an existing project or original file.
 """
 import glob
 import json
 import os
+import tempfile
 import time
 
 DEFAULT_TEXT_COLOR = (0.96, 0.96, 0.96)
@@ -17,6 +18,8 @@ DEFAULT_METRICS = {
     "line_spacing": 1.07,
     "drop": 0.62,
     "title_size": 54,
+    "body_size": 41,
+    "solo_size": 46,
     "pad": 30,
 }
 
@@ -43,6 +46,14 @@ def _brand_cfg(s):
         "box_alpha": float(b.get("box_alpha", 0.92)),
         "metrics": metrics,
     }
+
+
+def _lua_str(val):
+    return '"' + str(val).replace("\\", "\\\\").replace('"', '\\"').replace("\r\n", "\n").replace("\n", "\\n") + '"'
+
+
+def _fmt(v):
+    return f"{float(v):.6f}".rstrip("0").rstrip(".") or "0"
 
 
 class Comp:
@@ -89,18 +100,6 @@ class Comp:
             e.Solid, e.BorderWidth = 0, line / self.W
         return e
 
-    def text(self, name, body, size, style, x, y):
-        tm = self.cfg["metrics"]
-        t = self.tool("TextPlus", name)
-        t.UseFrameFormatSettings = 0
-        t.Width, t.Height = self.W, self.H
-        t.StyledText, t.Font, t.Style = body, self.cfg["font_family"], style
-        t.Size, t.LineSpacingClone = size / self.W * tm["scale"], tm["line_spacing"]
-        t.Red1, t.Green1, t.Blue1 = self.cfg["text_color"]
-        t.VerticalTopCenterBottom = t.HorizontalLeftCenterRight = -1
-        t.Center = self.pt(x, y + tm["drop"] * size)
-        return t
-
 
 def at(keys, f):
     ks = sorted(keys)
@@ -144,39 +143,212 @@ def follow(item, clip, s, cfg):
         out.Input = m.Output
 
 
-def arrow(k, pts, cfg):
-    for name, rgb, g in (("Arrow_edge", cfg["accent"], 3), ("Arrow", cfg["text_color"], 0)):
-        ink, prev = k.fill(name, rgb), None
-        for j, ((x1, y1), (x2, y2)) in enumerate(zip(pts, pts[1:])):
-            dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
-            if j == len(pts) - 2:
-                tip = (x2, y2)
-                x2, y2 = x2 - dx * 16, y2 - dy * 16
-            h = 2.5 + g
-            r = k.rect(f"{name}_line{j + 1}", min(x1, x2) - h, min(y1, y2) - h, max(x1, x2) + h, max(y1, y2) + h)
-            if prev:
-                r.EffectMask = prev.Mask
-            prev = r
-        tri, back, half = k.tool("TriangleMask", name + "_head"), 24 + g, 15 + 2 * g
-        bx, by = tip[0] - dx * back, tip[1] - dy * back
-        tri.Point1 = k.pt(tip[0] + dx * g * 2, tip[1] + dy * g * 2)
-        tri.Point2, tri.Point3 = k.pt(bx - dy * half, by - dx * half), k.pt(bx + dy * half, by + dx * half)
-        tri.EffectMask = prev.Mask
-        ink.EffectMask = tri.Mask
-        k.over(ink)
+def _build_label_comp_lua(lbl, s, cfg):
+    """Generate a Fusion .comp Lua table with all label tools inside a GroupOperator named 'Template'."""
+    W, H = s["width"], s["height"]
+    tm = cfg["metrics"]
+    length = lbl["frames"][1] - lbl["frames"][0]
+    tools = []
+    cur = "Canvas"
 
+    def pt(x, y):
+        return f"{{ {_fmt(x / W)}, {_fmt(1 - y / H)} }}"
 
-def spin(k, r, n, length, cfg):
-    x, y = r["at"]
-    for name, rgb, g in (("Spin_edge", cfg["accent"], 5), ("Spin", cfg["text_color"], 0)):
-        for half in (0, 0.5):
-            ink, q = k.fill(f"{name}{n}_{int(half * 10)}", rgb), k.ring(f"{name}{n}_{int(half * 10)}_shape", x, y, r["r"], 5 + g)
-            q.WriteLength = 0.33
-            q.WritePosition = k.c.BezierSpline()
-            q.WritePosition[0] = 0.1 + half
-            q.WritePosition[length] = 0.1 + half + r.get("turns", 0.65) * (-1 if r["clockwise"] else 1)
-            ink.EffectMask = q.Mask
-            k.over(ink)
+    def add_tool(name, kind, inputs):
+        lines = [f"\t\t\t\t{name} = {kind} {{", "\t\t\t\t\tInputs = {"]
+        for k, v in inputs:
+            lines.append(f"\t\t\t\t\t\t{k} = {v},")
+        lines.append("\t\t\t\t\t},")
+        lines.append("\t\t\t\t},")
+        tools.append("\n".join(lines))
+
+    def add_bg(name, rgb, a=1.0, mask=None):
+        inps = [
+            ("Width", f"Input {{ Value = {W}, }}"),
+            ("Height", f"Input {{ Value = {H}, }}"),
+            ("UseFrameFormatSettings", "Input { Value = 0, }"),
+            ("TopLeftRed", f"Input {{ Value = {_fmt(rgb[0] * a)}, }}"),
+            ("TopLeftGreen", f"Input {{ Value = {_fmt(rgb[1] * a)}, }}"),
+            ("TopLeftBlue", f"Input {{ Value = {_fmt(rgb[2] * a)}, }}"),
+            ("TopLeftAlpha", f"Input {{ Value = {_fmt(a)}, }}"),
+        ]
+        if mask:
+            inps.append(("EffectMask", f"Input {{ SourceOp = {_lua_str(mask)}, Source = \"Mask\", }}"))
+        add_tool(name, "Background", inps)
+
+    def add_merge(fg):
+        nonlocal cur
+        mname = "Merge_" + fg
+        add_tool(mname, "Merge", [
+            ("Background", f"Input {{ SourceOp = {_lua_str(cur)}, Source = \"Output\", }}"),
+            ("Foreground", f"Input {{ SourceOp = {_lua_str(fg)}, Source = \"Output\", }}"),
+        ])
+        cur = mname
+
+    def add_rect(name, x1, y1, x2, y2, radius=0, mask=None, center_expr=None):
+        inps = [
+            ("Width", f"Input {{ Value = {_fmt((x2 - x1) / W)}, }}"),
+            ("Height", f"Input {{ Value = {_fmt((y2 - y1) / H)}, }}"),
+        ]
+        if radius:
+            inps.append(("CornerRadius", f"Input {{ Value = {_fmt(radius)}, }}"))
+        if center_expr:
+            inps.append(("Center", f"Input {{ Expression = {_lua_str(center_expr)}, }}"))
+        else:
+            inps.append(("Center", f"Input {{ Value = {pt((x1 + x2) / 2, (y1 + y2) / 2)}, }}"))
+        if mask:
+            inps.append(("EffectMask", f"Input {{ SourceOp = {_lua_str(mask)}, Source = \"Mask\", }}"))
+        add_tool(name, "RectangleMask", inps)
+
+    def add_ring(name, x, y, r, line=None):
+        inps = [
+            ("Center", f"Input {{ Value = {pt(x, y)}, }}"),
+            ("Width", f"Input {{ Value = {_fmt(2 * r / W)}, }}"),
+            ("Height", f"Input {{ Value = {_fmt(2 * r / W)}, }}"),
+        ]
+        if line:
+            inps.append(("Solid", "Input { Value = 0, }"))
+            inps.append(("BorderWidth", f"Input {{ Value = {_fmt(line / W)}, }}"))
+        add_tool(name, "EllipseMask", inps)
+
+    def add_text(name, body, size, style, x, y):
+        add_tool(name, "TextPlus", [
+            ("Width", f"Input {{ Value = {W}, }}"),
+            ("Height", f"Input {{ Value = {H}, }}"),
+            ("UseFrameFormatSettings", "Input { Value = 0, }"),
+            ("StyledText", f"Input {{ Value = {_lua_str(body)}, }}"),
+            ("Font", f"Input {{ Value = {_lua_str(cfg['font_family'])}, }}"),
+            ("Style", f"Input {{ Value = {_lua_str(style)}, }}"),
+            ("Size", f"Input {{ Value = {_fmt(size / W * tm['scale'])}, }}"),
+            ("LineSpacingClone", f"Input {{ Value = {_fmt(tm['line_spacing'])}, }}"),
+            ("Red1", f"Input {{ Value = {_fmt(cfg['text_color'][0])}, }}"),
+            ("Green1", f"Input {{ Value = {_fmt(cfg['text_color'][1])}, }}"),
+            ("Blue1", f"Input {{ Value = {_fmt(cfg['text_color'][2])}, }}"),
+            ("VerticalTopCenterBottom", "Input { Value = -1, }"),
+            ("HorizontalLeftCenterRight", "Input { Value = -1, }"),
+            ("Center", f"Input {{ Value = {pt(x, y + tm['drop'] * size)}, }}"),
+        ])
+
+    add_bg("Canvas", (0, 0, 0), 0.0)
+
+    # Arrows (orthogonal segments + triangle head)
+    pts = lbl.get("arrow") or []
+    if pts:
+        for name, rgb, g in (("Arrow_edge", cfg["accent"], 3), ("Arrow", cfg["text_color"], 0)):
+            prev = None
+            dx = dy = 0
+            tip = pts[-1]
+            for j, ((x1, y1), (x2, y2)) in enumerate(zip(pts, pts[1:])):
+                dx, dy = (x2 > x1) - (x2 < x1), (y2 > y1) - (y2 < y1)
+                if j == len(pts) - 2:
+                    tip = (x2, y2)
+                    x2, y2 = x2 - dx * 16, y2 - dy * 16
+                h = 2.5 + g
+                rname = f"{name}_line{j + 1}"
+                add_rect(rname, min(x1, x2) - h, min(y1, y2) - h, max(x1, x2) + h, max(y1, y2) + h, mask=prev)
+                prev = rname
+            back, half = 24 + g, 15 + 2 * g
+            bx, by = tip[0] - dx * back, tip[1] - dy * back
+            head = name + "_head"
+            add_tool(head, "TriangleMask", [
+                ("Point1", f"Input {{ Value = {pt(tip[0] + dx * g * 2, tip[1] + dy * g * 2)}, }}"),
+                ("Point2", f"Input {{ Value = {pt(bx - dy * half, by - dx * half)}, }}"),
+                ("Point3", f"Input {{ Value = {pt(bx + dy * half, by + dx * half)}, }}"),
+                ("EffectMask", f"Input {{ SourceOp = {_lua_str(prev)}, Source = \"Mask\", }}"),
+            ])
+            add_bg(name, rgb, 1.0, mask=head)
+            add_merge(name)
+
+    # Animated spin arcs (WritePosition splines attached via Python right after import)
+    for n, r in enumerate(lbl.get("spin", []), start=1):
+        rx, ry = r["at"]
+        for name, rgb, g in (("Spin_edge", cfg["accent"], 5), ("Spin", cfg["text_color"], 0)):
+            for half in (0, 0.5):
+                stem = f"{name}{n}_{int(half * 10)}"
+                sname = f"{stem}_shape"
+                add_tool(sname, "EllipseMask", [
+                    ("Center", f"Input {{ Value = {pt(rx, ry)}, }}"),
+                    ("Width", f"Input {{ Value = {_fmt(2 * r['r'] / W)}, }}"),
+                    ("Height", f"Input {{ Value = {_fmt(2 * r['r'] / W)}, }}"),
+                    ("Solid", "Input { Value = 0, }"),
+                    ("BorderWidth", f"Input {{ Value = {_fmt((5 + g) / W)}, }}"),
+                    ("WriteLength", "Input { Value = 0.33, }"),
+                ])
+                add_bg(stem, rgb, 1.0, mask=sname)
+                add_merge(stem)
+
+    # Box anchored at top-left via expression so resizing Box width/height grows right and down
+    x, y, x2, y2 = lbl["box"]
+    pad = tm["pad"]
+    expr = f"Point({_fmt(x / W)} + Width / 2, {_fmt(1 - y / H)} - Height / 2)"
+    add_rect("Box_Shape", x, y, x2, y2, radius=min(1, 40 / (y2 - y)), center_expr=expr)
+    add_bg("Box", cfg["accent"], cfg["box_alpha"], mask="Box_Shape")
+    add_merge("Box")
+
+    has_title = bool(lbl.get("title"))
+    if has_title:
+        add_text("TITLE_TEXT", lbl["title"], tm["title_size"], "Bold", x + pad, lbl["title_y"])
+        add_merge("TITLE_TEXT")
+    add_text("BODY_TEXT", lbl["body"], lbl["size"], "Medium" if has_title else "Bold", x + pad, lbl["body_y"])
+    add_merge("BODY_TEXT")
+
+    # Published Inspector inputs on Template GroupOperator (omit Title* when label has no title)
+    pub_spec = []
+    if has_title:
+        pub_spec.append(("Title", "TITLE_TEXT", "StyledText", "Title"))
+    pub_spec.append(("Text", "BODY_TEXT", "StyledText", "Text"))
+    if has_title:
+        pub_spec.append(("TitleSize", "TITLE_TEXT", "Size", "Title size"))
+    pub_spec.extend([
+        ("TextSize", "BODY_TEXT", "Size", "Text size"),
+        ("BoxWidth", "Box_Shape", "Width", "Box width"),
+        ("BoxHeight", "Box_Shape", "Height", "Box height"),
+    ])
+    if has_title:
+        pub_spec.append(("TitlePosition", "TITLE_TEXT", "Center", "Title position"))
+    pub_spec.append(("TextPosition", "BODY_TEXT", "Center", "Text position"))
+
+    pub_lines = []
+    for key, src_op, src_inp, disp in pub_spec:
+        pub_lines.append(
+            f"\t\t\t\t{key} = InstanceInput {{\n"
+            f"\t\t\t\t\tSourceOp = {_lua_str(src_op)},\n"
+            f"\t\t\t\t\tSource = {_lua_str(src_inp)},\n"
+            f"\t\t\t\t\tName = {_lua_str(disp)},\n"
+            f"\t\t\t\t}},"
+        )
+
+    end_f = max(0, length - 1)
+    return (
+        "Composition {\n"
+        "\tCurrentTime = 0,\n"
+        f"\tRenderRange = {{ 0, {end_f} }},\n"
+        f"\tGlobalRange = {{ 0, {end_f} }},\n"
+        "\tTools = ordered() {\n"
+        "\t\tTemplate = GroupOperator {\n"
+        "\t\t\tCtrlWZoom = false,\n"
+        "\t\t\tInputs = ordered() {\n"
+        + "\n".join(pub_lines) + "\n"
+        "\t\t\t},\n"
+        "\t\t\tOutputs = {\n"
+        "\t\t\t\tMainOutput1 = InstanceOutput {\n"
+        f"\t\t\t\t\tSourceOp = {_lua_str(cur)},\n"
+        "\t\t\t\t\tSource = \"Output\",\n"
+        "\t\t\t\t},\n"
+        "\t\t\t},\n"
+        "\t\t\tTools = ordered() {\n"
+        + "\n".join(tools) + "\n"
+        "\t\t\t},\n"
+        "\t\t},\n"
+        "\t\tMediaOut1 = MediaOut {\n"
+        "\t\t\tInputs = {\n"
+        "\t\t\t\tIndex = Input { Value = \"0\", },\n"
+        "\t\t\t\tInput = Input { SourceOp = \"Template\", Source = \"MainOutput1\", },\n"
+        "\t\t\t},\n"
+        "\t\t},\n"
+        "\t},\n"
+        "}\n"
+    )
 
 
 def tc(f, base):
@@ -188,26 +360,37 @@ def label(tl, lbl, s, track, base, cfg):
     tl.SetCurrentTimecode(tc(int(tl.GetEndFrame()) + 48, base))
     it = tl.InsertFusionTitleIntoTimeline("Text+")
     assert it, "could not add label " + lbl["name"]
-    k = Comp(it, s, cfg)
-    k.c.Lock()
-    out = k.c.FindToolByID("MediaOut")
-    for t in list(k.c.GetToolList(False, "TextPlus").values()):
-        t.Delete()
-    k.cur = k.fill("Canvas", (0, 0, 0), 0)
-    if lbl["arrow"]:
-        arrow(k, lbl["arrow"], cfg)
-    for n, r in enumerate(lbl.get("spin", [])):
-        spin(k, r, n + 1, b - a, cfg)
-    x, y, x2, y2 = lbl["box"]
-    pad = cfg["metrics"]["pad"]
-    box = k.fill("Box", cfg["accent"], cfg["box_alpha"])
-    box.EffectMask = k.rect("Box_shape", x, y, x2, y2, min(1, 40 / (y2 - y))).Mask
-    k.over(box)
-    if lbl.get("title"):
-        k.over(k.text("TITLE_TEXT", lbl["title"], cfg["metrics"]["title_size"], "Bold", x + pad, lbl["title_y"]))
-    k.over(k.text("BODY_TEXT", lbl["body"], lbl["size"], "Medium" if lbl.get("title") else "Bold", x + pad, lbl["body_y"]))
-    out.Input = k.cur.Output
-    k.c.Unlock()
+
+    comp_lua = _build_label_comp_lua(lbl, s, cfg)
+    old_names = list(it.GetFusionCompNameList() or [])
+    with tempfile.NamedTemporaryFile("w", suffix=".comp", encoding="utf8", delete=False) as tf:
+        tf.write(comp_lua)
+        comp_path = tf.name
+    try:
+        c = it.ImportFusionComp(comp_path)
+        assert c, "ImportFusionComp failed for " + lbl["name"]
+    finally:
+        if os.path.exists(comp_path):
+            os.remove(comp_path)
+    for old_name in old_names:
+        it.DeleteFusionCompByName(old_name)
+
+    c.Lock()
+    tpl = c.FindTool("Template")
+    out = c.FindToolByID("MediaOut")
+    assert tpl and out, f"missing Template or MediaOut for {lbl['name']}"
+    # MediaOut arrives disconnected after ImportFusionComp, so reconnect explicitly
+    out.Input = tpl.FindMainOutput(1)
+    for n, r in enumerate(lbl.get("spin", []), start=1):
+        for name in ("Spin_edge", "Spin"):
+            for half in (0, 0.5):
+                q = c.FindTool(f"{name}{n}_{int(half * 10)}_shape")
+                if q:
+                    q.WritePosition = c.BezierSpline()
+                    q.WritePosition[0] = 0.1 + half
+                    q.WritePosition[b - a] = 0.1 + half + r.get("turns", 0.65) * (-1 if r["clockwise"] else 1)
+    c.Unlock()
+
     it.SetEnd(it.GetStart() + b - a)
     it.SetPosition({"trackIndex": track, "startFrame": S + a})
     it.SetName(lbl["name"])
@@ -408,14 +591,39 @@ def build(resolve, spec):
         raise
 
 
+def _media_out_connected(comp):
+    mo = comp.FindToolByID("MediaOut")
+    if not mo:
+        return False
+    inp = getattr(mo, "Input", None)
+    if inp is None:
+        return False
+    if hasattr(inp, "GetConnectedOutput"):
+        return inp.GetConnectedOutput() is not None
+    return True
+
+
 def describe(tl):
     S, rows = tl.GetStartFrame(), []
     for kind in ("video", "audio"):
         for n in range(1, tl.GetTrackCount(kind) + 1):
             for i in tl.GetItemListInTrack(kind, n) or []:
                 c = i.GetFusionCompByIndex(1) if kind == "video" else None
-                t, m = c and c.FindTool("BODY_TEXT"), i.GetMediaPoolItem()
-                rows.append((kind, n, i.GetName(), i.GetStart() - S, i.GetEnd() - S, m.GetClipProperty("File Path") if m else "", str(t.StyledText[0]) if t else ""))
+                tt = c and c.FindTool("TITLE_TEXT")
+                bt = c and c.FindTool("BODY_TEXT")
+                m = i.GetMediaPoolItem()
+                mo_ok = _media_out_connected(c) if c else True
+                rows.append((
+                    kind,
+                    n,
+                    i.GetName(),
+                    i.GetStart() - S,
+                    i.GetEnd() - S,
+                    m.GetClipProperty("File Path") if m else "",
+                    str(tt.StyledText[0]) if tt else "",
+                    str(bt.StyledText[0]) if bt else "",
+                    mo_ok,
+                ))
     return rows
 
 
@@ -429,6 +637,8 @@ def verify(resolve, spec):
     want_tl = _find_timeline(cur, s["timeline"])
     assert want_tl, "timeline not found in built project: " + s["timeline"]
     want = describe(want_tl)
+    want_disconnected = [r[2] for r in want if not r[8]]
+    assert not want_disconnected, f"disconnected MediaOut in built timeline: {want_disconnected}"
     assert pm.ImportProject(files(s)[0], test), "import failed"
     tp = None
     try:
@@ -440,7 +650,14 @@ def verify(resolve, spec):
     finally:
         pm.LoadProject(s["project"])
         _discard_project(pm, tp, test)
-    return dict(same=want == got, items=len(want), missing=[r[5] for r in got if r[5] and not os.path.exists(r[5])])
+    got_disconnected = [r[2] for r in got if not r[8]]
+    assert not got_disconnected, f"disconnected MediaOut in re-imported timeline: {got_disconnected}"
+    return dict(
+        same=want == got,
+        items=len(want),
+        missing=[r[5] for r in got if r[5] and not os.path.exists(r[5])],
+        disconnected=got_disconnected,
+    )
 
 
 def cleanup_scratch(spec):

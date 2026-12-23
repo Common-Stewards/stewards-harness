@@ -35,7 +35,8 @@ Write one spec, check it before Resolve opens, build once, inspect once, and lea
 - **Loaded projects refuse `DeleteProject()`:** Every project loaded during the session stays in memory until `CloseProject()` frees it. Both `verify()` and failed-build rollback close projects before deleting so temporary or failed projects never leak.
 - **Cross-bin `ImportMedia()` deduplication:** `ImportMedia()` duplicates clips that were moved into bins; `build.py` indexes existing file paths across every bin before importing.
 - **Verify by timeline name, not index 1:** Multi-version projects carry archived timelines; `verify()` locates the exact timeline by name.
-- **Fusion & Text+ quirks:** Reuse the clip's first Fusion comp; trimmed clip comps count from frame 0; insert titles past the timeline end before moving them; clear stale stills and export twice so the playhead frame flushes; calibrate `text_metrics.scale` and `drop` per font family in the brand profile.
+- **Editable Edit-page Title Inspector (`Template` `GroupOperator`):** Label comps wrap all nodes except `MediaOut` inside a `GroupOperator` named `Template` with published `Title`, `Text`, `Title size`, `Text size`, `Box width`, `Box height`, `Title position`, and `Text position` inputs (omitting `Title*` when there is no title), plus a top-left-anchored `Box_Shape` Center expression. After `ImportFusionComp`, `build.py` deletes the old comp and reconnects `MediaOut.Input = template.FindMainOutput(1)`, and `verify()` compares both title and body text and fails if any `MediaOut` is disconnected.
+- **Fusion & Text+ quirks:** Reuse the clip's first Fusion comp for pans/close-ups; trimmed clip comps count from frame 0; insert titles past the timeline end before moving them; clear stale stills and export twice so the playhead frame flushes; calibrate `text_metrics.scale` and `drop` per font family in the brand profile.
 
 ## Limits
 
