@@ -31,17 +31,19 @@ Work in the main conversation by default. Use a subagent only for independent wo
 - Show the real limits (time, tokens, workers) and say whether to finish fast or use what's available. A limit smaller than the task makes the model stop early; keep hard limits as backstops.
 - Name the exact actions an approval rule covers, and name the steps that need no approval. A general instruction to act more freely has no effect.
 - Write an exception into the rule it modifies.
-- Leave out capitals for emphasis, repeated rules, and instructions about how much to think. Effort settings control thinking.
+- Leave out capitals for emphasis, repeated rules, and instructions about how much to think or to write internal reasoning into the reply (effort settings control thinking, and reasoning-in-reply prompts can trigger `reasoning_extraction` refusals on Claude 5.6 that never fall back).
+- Add model-specific steering only after observing a concrete failure, and prune outdated formatting or terse-grammar overrides: Sonnet 5.6 follows formatting rules literally (and can over-suppress Markdown), Opus 5.6 writes more naturally without terse-style overrides, and 5.6 time estimates assume the model does the work unless told a person will.
 - Tell unattended workers which stops are unwanted (stopping to summarize, to offer, or to ask when nothing is blocked) and which are wanted (nothing can move without the owner, or the blocker is deliberate).
 - For code the model maintains, say that the codebase is its own if you want it to merge repeated code. Leave that out where changes should stay minimal.
 - Final reports are written for a reader who saw none of the work: key points first, plain words, full sentences.
 
 ## Models and effort
 
-- Start most work on the strongest general model at its default effort. Move to the most capable model only for long, hard, open-ended work, or after a retry at higher effort still fails.
-- Try a lower effort before a cheaper model. Re-run only checkable failures at higher effort.
+- Both Claude Sonnet 5.6 (`claude-sonnet-5-6`) and Claude Opus 5.6 (`claude-opus-5-6`) run with adaptive thinking always on, default to `medium` effort (Sonnet dropped from 5.5's `high` default), and support `low`, `medium`, `high`, `xhigh`, and `max`.
+- Start most work on the strongest general model at `medium` effort. Try `low` for deterministic or cost-sensitive subtasks (noting `low` checks its work less) before switching to a cheaper model. Use `high` for complex, high-stakes, or adversarial work; reserve `xhigh` and `max` for measured long-horizon gains, and try `max` last (it can spend heavily or exhaust `max_tokens` without better results).
 - Give bulk, well-specified work (imports, refreshes, searches) to a cheaper model. A reviewer runs on a model at least as strong as the author's default.
-- Set model and effort explicitly in every agent and skill, and confirm each choice with eval scenarios on real tasks.
+- Set model and effort explicitly in every agent, skill, and automated review runner so personal profile defaults never drift, and confirm changes with eval scenarios on real tasks.
+- For direct Claude 5.6 Messages API callers: omit `thinking` or use `{"type": "adaptive"}` (never `"disabled"` or `"between_tools"`), omit `temperature`/`top_p`/`top_k` and prefill, use `tool_choice` `auto`/`none` (use structured outputs instead of forced tool calls), keep earlier turns/system/tools immutable before preserved thinking blocks, read response blocks by `type`, check `stop_reason` for `refusal` or `schema_enforcement_failed`, and note that Opus 5.6 requires 30-day data retention unless the organization is ZDR-eligible.
 
 ## Skill authoring checklist
 
@@ -55,6 +57,16 @@ Work in the main conversation by default. Use a subagent only for independent wo
 - Frontmatter beyond `name`, `description`, `license`, `compatibility`, `metadata` and `allowed-tools` works in Claude Code only. Skills uploaded elsewhere must drop the other keys.
 
 ## Sources
+
+Read 2026-12-23.
+
+- Claude Opus 5.6 migration guide: https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
+- Claude Sonnet 5.6 migration guide: https://platform.claude.com/docs/en/models/sonnet-5-6/migration-guide
+- Prompting Claude Opus 5.6: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-6
+- Prompting Claude Sonnet 5.6: https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-sonnet-5-6
+- Effort: https://platform.claude.com/docs/en/build-with-claude/effort
+  - Taken: `medium` default effort calibration across Sonnet 5.6 and Opus 5.6; explicit `--effort` pairing in `validated_merge.py` (`medium` for routine Sonnet, `high` for high-risk or escalated Opus); banning reasoning-in-reply prompts (`reasoning_extraction` refusals); pruning all-caps emphasis and adding diff-grounded completeness wording in the offline validator prompt; applying model-specific steering only when observed rather than preemptively bloating Claude Code skills; documenting direct API 5.6 breaking changes and Opus 5.6's 30-day Covered Model retention boundary in `local-llm` and `SECURITY.md`.
+  - Not taken: preemptive API-only system-prompt snippets inside Claude Code skills (Anthropic notes Claude Code builds its own prompts and to add snippets only for observed regressions); raising routine skills to `xhigh`/`max` effort; computer-use batching, webpage publish-before-test, custom compaction, or server-side fallback beta headers (not used by this plugin's CLI skills).
 
 Read 2026-12-08.
 

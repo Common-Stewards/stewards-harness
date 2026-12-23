@@ -217,13 +217,16 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertTrue(res["comment_posted"])
         self.assertEqual(res["validator"], "claude")
         self.assertEqual(res["validator_model"], "sonnet")
+        self.assertEqual(res["validator_effort"], "medium")
         self.assertEqual(res["risk_tier"], "routine")
         self.assertFalse(res["escalated"])
-        # Verify claude was invoked with --model sonnet (codex skipped even though on PATH)
+        # Verify claude was invoked with --model sonnet --effort medium (codex skipped even though on PATH)
         val_calls = [c for c in calls if c["cmd"][0].endswith("claude.exe")]
         self.assertEqual(len(val_calls), 1)
         self.assertIn("--model", val_calls[0]["cmd"])
         self.assertEqual(val_calls[0]["cmd"][val_calls[0]["cmd"].index("--model") + 1], "sonnet")
+        self.assertIn("--effort", val_calls[0]["cmd"])
+        self.assertEqual(val_calls[0]["cmd"][val_calls[0]["cmd"].index("--effort") + 1], "medium")
         merge_calls = [c for c in calls if c["cmd"][:3] == ["gh", "pr", "merge"]]
         self.assertEqual(len(merge_calls), 1)
         self.assertIn("--squash", merge_calls[0]["cmd"])
@@ -245,9 +248,11 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertEqual(res_gem["exit_code"], 0)
         self.assertEqual(res_gem["author"], "claude")
         self.assertEqual(res_gem["validator"], "gemini")
+        self.assertIsNone(res_gem["validator_effort"])
         gem_calls = [c for c in calls_gem if "--approval-mode" in c["cmd"]]
         self.assertEqual(len(gem_calls), 1)
         self.assertIn("--extensions", gem_calls[0]["cmd"])
+        self.assertNotIn("--effort", gem_calls[0]["cmd"])
 
         # When only codex is installed, default routing does NOT auto-select codex
         res_no_auto, _ = self._run_with_mocks(
@@ -278,10 +283,13 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertEqual(res_esc["exit_code"], 0)
         self.assertTrue(res_esc["escalated"])
         self.assertEqual(res_esc["validator_model"], "opus")
+        self.assertEqual(res_esc["validator_effort"], "high")
         cl_calls = [c for c in calls_esc if c["cmd"][0].endswith("claude.exe")]
         self.assertEqual(len(cl_calls), 2)
         self.assertEqual(cl_calls[0]["cmd"][cl_calls[0]["cmd"].index("--model") + 1], "sonnet")
+        self.assertEqual(cl_calls[0]["cmd"][cl_calls[0]["cmd"].index("--effort") + 1], "medium")
         self.assertEqual(cl_calls[1]["cmd"][cl_calls[1]["cmd"].index("--model") + 1], "opus")
+        self.assertEqual(cl_calls[1]["cmd"][cl_calls[1]["cmd"].index("--effort") + 1], "high")
 
         # 2. Routine PR where Sonnet returns high-confidence BLOCKED -> does NOT escalate to Opus
         res_blk, calls_blk = self._run_with_mocks(
@@ -301,10 +309,21 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertEqual(res_hi["exit_code"], 0)
         self.assertEqual(res_hi["risk_tier"], "high")
         self.assertEqual(res_hi["validator_model"], "opus")
+        self.assertEqual(res_hi["validator_effort"], "high")
         self.assertFalse(res_hi["escalated"])
         cl_hi = [c for c in calls_hi if c["cmd"][0].endswith("claude.exe")]
         self.assertEqual(len(cl_hi), 1)
         self.assertEqual(cl_hi[0]["cmd"][cl_hi[0]["cmd"].index("--model") + 1], "opus")
+        self.assertEqual(cl_hi[0]["cmd"][cl_hi[0]["cmd"].index("--effort") + 1], "high")
+
+        # 3b. Explicit --validator-effort override pins Claude effort level
+        res_eff, calls_eff = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--author", "antigravity", "--validator-effort", "low"],
+        )
+        self.assertEqual(res_eff["exit_code"], 0)
+        self.assertEqual(res_eff["validator_effort"], "low")
+        cl_eff = [c for c in calls_eff if c["cmd"][0].endswith("claude.exe")]
+        self.assertEqual(cl_eff[0]["cmd"][cl_eff[0]["cmd"].index("--effort") + 1], "low")
 
         # 4. Pinned --validator-model sonnet disables auto-escalation and routes low-confidence/escalate READY to NEEDS_OWNER
         res_pin, calls_pin = self._run_with_mocks(
@@ -569,6 +588,15 @@ class ValidatedMergeTests(unittest.TestCase):
             validator_stdout="not valid json {{{",
         )
         self.assertEqual(res_bad_json["exit_code"], 4)
+
+        # Claude CLI is_error=True envelope (e.g. schema_enforcement_failed or refusal) must fail closed
+        err_envelope = json.dumps({"is_error": True, "subtype": "error_max_structured_output_retries", "result": json.dumps(_verdict())})
+        res_is_err, _ = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo"],
+            validator_stdout=err_envelope,
+        )
+        self.assertEqual(res_is_err["exit_code"], 4)
+        self.assertEqual(res_is_err["reason_code"], "INVALID_VALIDATOR_OUTPUT")
 
         res_rc, _ = self._run_with_mocks(
             ["9", "--repo", "example-org/example-repo"],
