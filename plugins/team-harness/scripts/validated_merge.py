@@ -800,7 +800,8 @@ def run_gatekeeper(args):
             pr_num,
             author=resolved_author,
             summary=cfg.config_error or cfg.gh_account_error,
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     gh_env, acct_code, acct_err = _resolve_gh_env(owner, cfg)
@@ -813,7 +814,8 @@ def run_gatekeeper(args):
             pr_num,
             author=resolved_author,
             summary=acct_err,
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     def_proc = _run_cmd(
@@ -830,7 +832,8 @@ def run_gatekeeper(args):
             pr_num,
             author=resolved_author,
             summary=f"Failed to query default branch for {repo}: {(def_proc.stderr or '').strip()[:200]}",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     pr_meta, meta_err = _fetch_pr_metadata(pr_num, repo, gh_env)
@@ -843,7 +846,8 @@ def run_gatekeeper(args):
             pr_num,
             author=resolved_author,
             summary=f"Failed to fetch PR metadata: {meta_err}",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     if pr_meta.get("mergeStateStatus") == "UNKNOWN":
@@ -858,7 +862,8 @@ def run_gatekeeper(args):
                 pr_num,
                 author=resolved_author,
                 summary=f"Failed to re-fetch PR metadata after UNKNOWN state: {meta_err2}",
-                dry_run=args.dry_run,
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
             )
         pr_meta = pr_meta2
 
@@ -881,7 +886,8 @@ def run_gatekeeper(args):
             sha=head_sha,
             author=resolved_author,
             summary=f"PR #{pr_num} state is '{state}', expected OPEN.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
     if is_draft and not audit_only:
         return _make_result(
@@ -1030,7 +1036,8 @@ def run_gatekeeper(args):
             author=resolved_author,
             max_diff_bytes=max_diff_bytes,
             summary=f"Failed to fetch paginated PR file list: {(files_proc.stderr or '').strip()[:200]}",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
     files = []
     seen_files = set()
@@ -1091,7 +1098,8 @@ def run_gatekeeper(args):
                 max_diff_bytes=max_diff_bytes,
                 matched_owner_paths=matched_owner_paths,
                 summary="GitHub compare diff exceeded API limit (HTTP 406); owner review required.",
-                dry_run=args.dry_run,
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
             )
         return _make_result(
             "BLOCKED",
@@ -1104,7 +1112,8 @@ def run_gatekeeper(args):
             max_diff_bytes=max_diff_bytes,
             matched_owner_paths=matched_owner_paths,
             summary=f"Failed to fetch commit-pinned diff: {err_combined.strip()[:200]}",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     filtered_diff = omit_lockfile_diffs(diff_proc.stdout or "")
@@ -1124,7 +1133,8 @@ def run_gatekeeper(args):
             max_diff_bytes=max_diff_bytes,
             matched_owner_paths=matched_owner_paths,
             summary=f"Filtered diff size ({diff_bytes} bytes) exceeds {max_diff_bytes}-byte auto-merge limit.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     if args.max_rounds > 0 and not args.owner_approved:
@@ -1145,7 +1155,8 @@ def run_gatekeeper(args):
                     f"PR #{pr_num} already ran {recent_rounds} automated validation round(s) in the last 2 hours "
                     f"(limit {args.max_rounds}); pausing to protect quota and request owner review."
                 ),
-                dry_run=args.dry_run,
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
             )
 
     validator_name, exe_path, val_err_code, val_err_msg = resolve_validator(resolved_author, args.validator)
@@ -1162,7 +1173,8 @@ def run_gatekeeper(args):
             max_diff_bytes=max_diff_bytes,
             matched_owner_paths=matched_owner_paths,
             summary=val_err_msg,
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     pinned_model = (args.validator_model or "").strip() or None
@@ -1233,7 +1245,8 @@ def run_gatekeeper(args):
             max_diff_bytes=max_diff_bytes,
             matched_owner_paths=matched_owner_paths,
             summary=run_err_msg,
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     # Automatic single-step escalation: claude sonnet -> opus when routine pass signals uncertainty/escalation
@@ -1281,7 +1294,8 @@ def run_gatekeeper(args):
                 max_diff_bytes=max_diff_bytes,
                 matched_owner_paths=matched_owner_paths,
                 summary=run_err_msg,
-                dry_run=args.dry_run,
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
             )
 
     if verdict_obj["verdict"] == "BLOCKED":
@@ -1404,7 +1418,8 @@ def run_gatekeeper(args):
                 f"Independent {validator_name} ({active_model or 'default'}) review returned READY, "
                 f"but PR touches owner-gated path(s). Validator summary: {verdict_obj['summary']}"
             ),
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     if args.dry_run:
