@@ -24,6 +24,7 @@ jobs:
           python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
           python plugins/doc-deliverables/scripts/test_check_doc_deps.py
           python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py
+          python plugins/video-resolve/skills/davinci-resolve/scripts/test_video_resolve.py
           python scripts/test_check_public_safety.py
       - name: Check skills, agents, anti-bypass rules, and leaks
         run: python plugins/team-harness/scripts/check_skills.py .
@@ -34,9 +35,9 @@ jobs:
       - name: Version bumped when behavior changed
         if: github.event_name == 'pull_request'
         run: python scripts/check_version.py "origin/${{ github.base_ref }}"
-      - name: Validate marketplace and all 5 plugins (pinned CLI)
+      - name: Validate marketplace and all 6 plugins (pinned CLI)
         run: |
           npx -y @anthropic-ai/claude-code@2.1.332 plugin validate --strict .
-          for p in team-harness skill-shell-guard ambition-kit doc-deliverables seo-geo; do
+          for p in team-harness skill-shell-guard ambition-kit doc-deliverables seo-geo video-resolve; do
             npx -y @anthropic-ai/claude-code@2.1.332 plugin validate --strict "plugins/$p"
           done

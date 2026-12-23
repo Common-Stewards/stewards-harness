@@ -1,0 +1,43 @@
+{
+  "name": "Example Org",
+  "project_folder": "01_Client",
+  "font_family": "Inter",
+  "font_files": {
+    "bold": "Inter-Bold.ttf",
+    "medium": "Inter-Medium.ttf"
+  },
+  "text_metrics": {
+    "scale": 1.0,
+    "line_spacing": 1.07,
+    "drop": 0.62,
+    "title_size": 54,
+    "body_size": 41,
+    "solo_size": 46,
+    "pad": 30,
+    "lead": 1.18,
+    "title_gap": 68
+  },
+  "text_color": [0.969, 0.969, 0.949],
+  "box_alpha": 0.92,
+  "default_theme": "primary",
+  "themes": {
+    "primary": [0.18, 0.251, 0.2],
+    "secondary": [0.161, 0.188, 0.263]
+  },
+  "safe_areas": {
+    "1080x1920": {
+      "box": [40, 220, 1040, 1500],
+      "exclusions": [[940, 1050, 1080, 1500]]
+    }
+  },
+  "consent_keywords": [
+    "guest",
+    "guests",
+    "child",
+    "children",
+    "kid",
+    "kids",
+    "workshop",
+    "check consent"
+  ]
+}
