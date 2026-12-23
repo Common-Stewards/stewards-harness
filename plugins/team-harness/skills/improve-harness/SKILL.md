@@ -41,11 +41,11 @@ Keep a copy of anything removed from memory or notes until its replacement has m
 
 ## 4. Decide and apply
 
-Show the owner a numbered list: **lesson or source · where it goes · exact change · why**. Close with one line naming the Anthropic guidance you checked and its date. Edit only what the owner approves after seeing the list; a request made before the list existed, such as "find improvements and apply them", covers gathering and proposing, not the edits.
+Show the owner a numbered list: **lesson or source · where it goes · exact change · why**. Close with one line naming the Anthropic guidance you checked, its URL and its date. Edit only what the owner approves after seeing the list; a request made before the list existed, such as "find improvements and apply them", covers gathering and proposing, not the edits.
 
 - Put the edits in their own branch and pull request. Changes to steering files wait for the owner under every merge policy.
 - Run the `team-harness:check-skills` skill after editing any skill or agent.
-- Run the affected eval scenarios before and after a change that could alter behavior, and report which ones flipped.
+- Run the affected eval scenarios before and after a change that could alter behavior, and report which ones flipped; after approval, when a wording trade-off is unclear, compare at most two candidate edits against the baseline under matched conditions (one round) and keep the winner only if it improves eval outcomes or holds parity with fewer words without dropping guardrail, citation, or approval boundaries.
 - Update [principles.md](principles.md) in this plugin when the guidance it cites changes.
 
 If the total instruction text grows, say why.
