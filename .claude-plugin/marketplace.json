@@ -5,7 +5,7 @@
     "name": "Common Stewards"
   },
   "metadata": {
-    "version": "0.8.2"
+    "version": "0.9.0"
   },
   "plugins": [
     {
@@ -32,6 +32,11 @@
       "name": "seo-geo",
       "source": "./plugins/seo-geo",
       "description": "Containerized SEOmator audit skill, 25-scenario adversarial pre-launch QA skill, and 7 vendor-free SEO/GEO skills adapted for Astro, Markdown, and Cloudflare Workers."
+    },
+    {
+      "name": "video-resolve",
+      "source": "./plugins/video-resolve",
+      "description": "Client-agnostic DaVinci Resolve Studio 21.2.2+ one-pass timeline builder, layout/consent preflight validator, brand-profile overlay engine, and proactive edit-drive storage auditor."
     }
   ]
 }

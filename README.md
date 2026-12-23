@@ -13,6 +13,7 @@ Nothing in this repository names a client, project, machine, or person. Machine-
 | **`ambition-kit`** | `0.6.0` | Apache-2.0 | `kickoff-and-red-team` skill: a short kickoff brief (the job behind the request, a measurable target, what is computed vs judged vs approved, unfamiliar-domain constraints) and one adversarial review before handoff; `templates/kickoff-rubric.md` and `templates/decision-tape.md`. |
 | **`doc-deliverables`** | `0.5.1` | Apache-2.0 | Dedicated `docx`, `xlsx`, `pdf` (`FORMS.md`, `REFERENCE.md`), and `writing-two-pass` (Diagnose -> Reconstruct with deterministic fact-preservation and edit-distance checks via `validate_prose.py`) authoring/QA skills adapted for Windows, `markitdown`, LibreOffice `recalc.py`, `soffice.py`, and `check_doc_deps.py`. |
 | **`seo-geo`** | `0.5.1` | MIT | Containerized `seo-audit` (`run-seomator.cmd`), 25-scenario adversarial `prelaunch-qa`, and 7 vendor-free SEO/GEO skills (`seo-roast`, `seo-title-optimization`, `internal-linking`, `unslop-seo`, `domain-migration`, `seo-blog-images`, `proof-kb`) adapted for Astro, Markdown, and Cloudflare Workers. |
+| **`video-resolve`** | `0.9.0` | Apache-2.0 | Client-agnostic `davinci-resolve` one-pass timeline builder (`prepare.py`, `build.py`), JSON brand-profile schema/overlay system, Resolve 21.2.2 lifecycle/rollback guards, and read-only `--audit` edit-drive storage bloat scanner. |
 
 ## Set up a project
 
@@ -64,10 +65,11 @@ python plugins/team-harness/scripts/test_check_skills.py
 python plugins/skill-shell-guard/scripts/test_guard_skill_shell.py
 python plugins/doc-deliverables/scripts/test_check_doc_deps.py
 python plugins/doc-deliverables/skills/writing-two-pass/scripts/test_validate_prose.py
+python plugins/video-resolve/skills/davinci-resolve/scripts/test_video_resolve.py
 python scripts/test_check_public_safety.py
 python plugins/team-harness/scripts/check_skills.py .
 python scripts/check_public_safety.py .
 claude plugin validate --strict .
 ```
 
-Every pull request runs `.github/workflows/check.yml`, enforcing unit tests, skill and anti-bypass linting, version bumps (`scripts/check_version.py`), public-safety scanning across files (`evals/` included) and commit metadata (`scripts/check_public_safety.py`), and pinned `claude plugin validate --strict` checks across the marketplace and all 5 plugins.
+Every pull request runs `.github/workflows/check.yml`, enforcing unit tests, skill and anti-bypass linting, version bumps (`scripts/check_version.py`), public-safety scanning across files (`evals/` included) and commit metadata (`scripts/check_public_safety.py`), and pinned `claude plugin validate --strict` checks across the marketplace and all 6 plugins.
