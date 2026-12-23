@@ -2,6 +2,16 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.3
+
+Refined `team-harness` (`improve-harness/SKILL.md`, `improve-harness/principles.md`) with bounded post-approval candidate comparison and observed-failure unchanged-state test-loop guidance, keeping `templates/harness.md` and all other plugins unchanged.
+
+- **Bounded post-approval candidate comparison (`improve-harness/SKILL.md`):**
+  - Extended `## 4. Decide and apply` with a repo-agnostic, single-round comparison of at most two candidate edits against the baseline under matched conditions when wording trade-offs are unclear, gated strictly after owner approval and requiring measured eval lift or fewer words without weakening guardrail, citation, or approval boundaries.
+- **Observed-failure test-loop bound & provenance (`improve-harness/principles.md`):**
+  - Extended `v0.8.2`'s observed-failure steering rule with unchanged-state test-loop bounds (skip re-running a passing check only while its code, config, and inputs are unchanged) so post-fix regression checks are never suppressed.
+  - Added `google-research/harness2` (`arXiv:2610.14224`, Apache-2.0) and Addy Osmani Opus 5.6 prompting notes under `Read 2026-12-23.` in `## Sources`, recording what was adopted and explicitly skipped (no autonomous guardrail self-editing, no preemptive root-`CLAUDE.md` boilerplate, no off-scope UI chat tips).
+
 ## 0.8.2
 
 Calibrated `team-harness` (`validated_merge.py`, `principles.md`, `local-llm`) and `SECURITY.md` for Anthropic's Claude Sonnet 5.6 (`claude-sonnet-5-6`) and Claude Opus 5.6 (`claude-opus-5-6`). Other plugins were audited and remain unchanged (`effort:` calibration verified across all 22 skills and the `reviewer` agent).

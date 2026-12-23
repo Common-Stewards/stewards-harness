@@ -45,7 +45,7 @@ Show the owner a numbered list: **lesson or source · where it goes · exact cha
 
 - Put the edits in their own branch and pull request. Changes to steering files wait for the owner under every merge policy.
 - Run the `team-harness:check-skills` skill after editing any skill or agent.
-- Run the affected eval scenarios before and after a change that could alter behavior, and report which ones flipped.
+- Run the affected eval scenarios before and after a change that could alter behavior, and report which ones flipped; after approval, when a wording trade-off is unclear, compare at most two candidate edits against the baseline under matched conditions (one round) and keep the winner only if it improves eval outcomes or holds parity with fewer words without dropping guardrail, citation, or approval boundaries.
 - Update [principles.md](principles.md) in this plugin when the guidance it cites changes.
 
 If the total instruction text grows, say why.
