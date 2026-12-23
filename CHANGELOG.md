@@ -2,6 +2,18 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.2
+
+Calibrated `team-harness` (`validated_merge.py`, `principles.md`, `local-llm`) and `SECURITY.md` for Anthropic's Claude Sonnet 5.6 (`claude-sonnet-5-6`) and Claude Opus 5.6 (`claude-opus-5-6`). Other plugins were audited and remain unchanged (`effort:` calibration verified across all 22 skills and the `reviewer` agent).
+
+- **Explicit `--effort` routing and 5.6 hardening (`validated_merge.py`):**
+  - Paired risk-tiered `claude` validator invocations with explicit `--effort`: routine PRs run `--model sonnet --effort medium` (matching Sonnet 5.6's calibrated default regardless of personal profile settings), while high-risk PRs and escalated passes run `--model opus --effort high`. Added `--validator-effort` override (`low`/`medium`/`high`/`xhigh`/`max`), included `validator_effort` in JSON/text output, receipt comments, and local telemetry (`effort`), and verified `--effort` is omitted for `gemini` and `codex`.
+  - Tightened `_build_validator_prompt` per Claude 5.6 prompting guidance (removed all-caps emphasis and added diff-grounded summary completeness wording without reasoning-in-reply prompts).
+  - Hardened `_parse_claude_output` to fail closed (`INVALID_VALIDATOR_OUTPUT`, exit `4`) whenever Claude CLI returns `is_error: true` (such as `schema_enforcement_failed` or refusal envelopes).
+- **Harness principles & data-retention guidance (`principles.md`, `local-llm`, `SECURITY.md`):**
+  - Updated `plugins/team-harness/skills/improve-harness/principles.md` with official Claude Opus 5.6 and Sonnet 5.6 migration, prompting, and effort sources (`2026-12-23`), documenting what was adopted and skipped, 5.6 effort defaults (`medium`), `reasoning_extraction` refusal avoidance, and direct Messages API 5.6 compatibility rules.
+  - Documented Claude Opus 5.6's default 30-day Covered Model data-retention requirement (without an eligible ZDR arrangement) in `local-llm/SKILL.md` and `SECURITY.md` to reinforce fail-closed local routing for zero-egress private data.
+
 ## 0.8.1
 
 Added dynamic risk-tiered cross-model validator routing, Gemini CLI validation for Claude-authored PRs, quota round caps, bounded local telemetry, and configurable diff caps in `team-harness` (`validated_merge.py`, `unwrap.py`). Other plugins are unchanged.

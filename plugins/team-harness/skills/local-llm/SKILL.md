@@ -11,7 +11,7 @@ A local model (Ollama at `http://127.0.0.1:11434`) is worth using when it beats 
 
 ## When to route locally
 
-- **Private data that must not leave the machine** (personal files, receipts, confidential drafts): local only. If local inference isn't available, fail closed: say so, and let the user defer the task to a configured workstation or anonymize the data. Never fall back to a cloud model for this data.
+- **Private data that must not leave the machine** (personal files, receipts, confidential drafts): local only. If local inference isn't available, fail closed: say so, and let the user defer the task to a configured workstation or anonymize the data. Never fall back to a cloud model for this data. Covered frontier cloud models (such as Claude Opus 5.6) require 30-day server-side data retention by default unless an organization holds an eligible ZDR arrangement, so zero-egress data stays strictly local.
 - **High-volume bounded judgment** (closed-list classification, JSON extraction, compressing noisy logs before the main model reads them): a good local fit. Give every schema an `"uncertain"` or `"needs_review"` value so ambiguous items come back to the main model.
 - **Quota relief**, when limits are tight: the same bounded work, opt-in.
 
