@@ -2,6 +2,13 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.3
+
+Added `--audit-only` pre-handoff cross-model review mode to `validated_merge.py` and updated `wrap-up` so harness, skill, hook, script, and non-`validated-auto` PRs get an independent Claude/Gemini audit before owner review. Other plugins are unchanged.
+
+- **Pre-handoff audit mode (`plugins/team-harness/scripts/validated_merge.py` + `test_validated_merge.py`):** Added `--audit-only` to run the exact same commit-pinned, risk-tiered cross-model validator on open or draft PRs—including repos without `.claude/harness.md` or `Mode: validated-auto` and PRs touching owner-gated paths—without merging or posting a merge comment (`AUDIT_READY` exit `0`, `AUDIT_NEEDS_OWNER` exit `2`, `AUDIT_BLOCKED` exit `3`, `NO_INDEPENDENT_VALIDATOR` exit `4`).
+- **Pre-handoff review requirement (`plugins/team-harness/skills/wrap-up/SKILL.md`):** Instructs agents to run `validated_merge.py <PR> --repo OWNER/REPO --audit-only` before handing off harness, skill, hook, script, or non-`validated-auto` PRs and fix any `AUDIT_BLOCKED` findings first.
+
 ## 0.8.2
 
 Calibrated `team-harness` (`validated_merge.py`, `principles.md`, `local-llm`) and `SECURITY.md` for Anthropic's Claude Sonnet 5.6 (`claude-sonnet-5-6`) and Claude Opus 5.6 (`claude-opus-5-6`). Other plugins were audited and remain unchanged (`effort:` calibration verified across all 22 skills and the `reviewer` agent).

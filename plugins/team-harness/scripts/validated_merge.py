@@ -13,12 +13,12 @@ Default validator routing (excludes `codex` unless explicitly passed via `--vali
   - Claude authors -> `gemini` (`--approval-mode plan --extensions none --output-format json`).
 
 Exit codes:
-  0  MERGED (or DRY_RUN_READY under --dry-run)
+  0  MERGED (or DRY_RUN_READY under --dry-run, or AUDIT_READY under --audit-only)
   2  NEEDS_OWNER (invalid --repo, fork PR, non-default base, missing/non-auto policy,
                   owner-gated paths without --owner-approved, oversized diff, max rounds
-                  exceeded, or NEEDS_OWNER verdict)
+                  exceeded, or NEEDS_OWNER / AUDIT_NEEDS_OWNER verdict)
   3  BLOCKED (PR closed/draft/unmergeable, required checks failing, account mismatch,
-              API/merge failure, or validator BLOCKED verdict)
+              API/merge failure, or validator BLOCKED / AUDIT_BLOCKED verdict)
   4  NO_INDEPENDENT_VALIDATOR (config error, no independent validator CLI on PATH,
                                validator matches author family, timeout/error, or
                                invalid/mismatched output)
@@ -120,6 +120,7 @@ def _make_result(
     summary="",
     merged=False,
     dry_run=False,
+    audit_only=False,
     comment_posted=False,
 ):
     return {
@@ -141,6 +142,7 @@ def _make_result(
         "summary": summary,
         "merged": bool(merged),
         "dry_run": bool(dry_run),
+        "audit_only": bool(audit_only),
         "comment_posted": bool(comment_posted),
     }
 
@@ -769,6 +771,8 @@ def run_gatekeeper(args):
     pr_num = args.pr
     repo = (args.repo or "").strip()
     resolved_author = resolve_author(args.author)
+    audit_only = bool(getattr(args, "audit_only", False))
+    effective_dry_run = bool(args.dry_run or audit_only)
 
     if not REPO_RE.match(repo):
         return _make_result(
@@ -779,7 +783,8 @@ def run_gatekeeper(args):
             pr_num,
             author=resolved_author,
             summary=f"Invalid --repo '{repo}': expected OWNER/REPO.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     owner = repo.split("/", 1)[0]
@@ -878,7 +883,7 @@ def run_gatekeeper(args):
             summary=f"PR #{pr_num} state is '{state}', expected OPEN.",
             dry_run=args.dry_run,
         )
-    if is_draft:
+    if is_draft and not audit_only:
         return _make_result(
             "BLOCKED",
             EXIT_BLOCKED,
@@ -888,7 +893,8 @@ def run_gatekeeper(args):
             sha=head_sha,
             author=resolved_author,
             summary=f"PR #{pr_num} is a draft.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
     if head_owner.lower() != owner.lower():
         return _make_result(
@@ -900,9 +906,10 @@ def run_gatekeeper(args):
             sha=head_sha,
             author=resolved_author,
             summary=f"PR #{pr_num} originates from fork owner '{head_owner}'; fork PRs require owner review.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
-    if base_ref != default_branch:
+    if base_ref != default_branch and not audit_only:
         return _make_result(
             "NEEDS_OWNER",
             EXIT_NEEDS_OWNER,
@@ -912,9 +919,10 @@ def run_gatekeeper(args):
             sha=head_sha,
             author=resolved_author,
             summary=f"PR #{pr_num} targets '{base_ref}' instead of default branch '{default_branch}'.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
-    if merge_state not in ALLOWED_MERGE_STATES:
+    if merge_state not in ALLOWED_MERGE_STATES and not audit_only:
         return _make_result(
             "BLOCKED",
             EXIT_BLOCKED,
@@ -924,7 +932,8 @@ def run_gatekeeper(args):
             sha=head_sha,
             author=resolved_author,
             summary=f"PR #{pr_num} mergeStateStatus is '{merge_state}' (accepted: CLEAN, HAS_HOOKS, UNSTABLE).",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     # Stage 2: Base-branch policy & paginated PR files (including renamed sources)
@@ -933,51 +942,58 @@ def run_gatekeeper(args):
         ["gh", "api", f"repos/{repo}/contents/.claude/harness.md?ref={encoded_branch}"],
         env=gh_env,
     )
+    harness_text = ""
     if pol_proc.returncode != 0:
         err_combined = f"{pol_proc.stderr or ''}\n{pol_proc.stdout or ''}"
         if "404" in err_combined or "Not Found" in err_combined:
+            if not audit_only:
+                return _make_result(
+                    "NEEDS_OWNER",
+                    EXIT_NEEDS_OWNER,
+                    "MISSING_HARNESS_PROFILE",
+                    repo,
+                    pr_num,
+                    sha=head_sha,
+                    author=resolved_author,
+                    summary=f"Base branch '{default_branch}' has no `.claude/harness.md` merge policy.",
+                    dry_run=effective_dry_run,
+                    audit_only=audit_only,
+                )
+        else:
             return _make_result(
-                "NEEDS_OWNER",
-                EXIT_NEEDS_OWNER,
-                "MISSING_HARNESS_PROFILE",
+                "BLOCKED",
+                EXIT_BLOCKED,
+                "GH_API_ERROR",
                 repo,
                 pr_num,
                 sha=head_sha,
                 author=resolved_author,
-                summary=f"Base branch '{default_branch}' has no `.claude/harness.md` merge policy.",
-                dry_run=args.dry_run,
+                summary=f"Failed to read base `.claude/harness.md`: {err_combined.strip()[:200]}",
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
             )
-        return _make_result(
-            "BLOCKED",
-            EXIT_BLOCKED,
-            "GH_API_ERROR",
-            repo,
-            pr_num,
-            sha=head_sha,
-            author=resolved_author,
-            summary=f"Failed to read base `.claude/harness.md`: {err_combined.strip()[:200]}",
-            dry_run=args.dry_run,
-        )
-    try:
-        pol_json = json.loads(pol_proc.stdout)
-        harness_text = base64.b64decode(pol_json["content"]).decode("utf-8", errors="replace")
-    except Exception as exc:
-        return _make_result(
-            "BLOCKED",
-            EXIT_BLOCKED,
-            "GH_API_ERROR",
-            repo,
-            pr_num,
-            sha=head_sha,
-            author=resolved_author,
-            summary=f"Failed to decode base `.claude/harness.md`: {exc}",
-            dry_run=args.dry_run,
-        )
+    else:
+        try:
+            pol_json = json.loads(pol_proc.stdout)
+            harness_text = base64.b64decode(pol_json["content"]).decode("utf-8", errors="replace")
+        except Exception as exc:
+            return _make_result(
+                "BLOCKED",
+                EXIT_BLOCKED,
+                "GH_API_ERROR",
+                repo,
+                pr_num,
+                sha=head_sha,
+                author=resolved_author,
+                summary=f"Failed to decode base `.claude/harness.md`: {exc}",
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
+            )
 
     merge_mode, repo_owner_paths = unwrap.parse_merge_policy(harness_text)
     max_diff_bytes = unwrap.parse_max_diff_bytes(harness_text, default=MAX_DIFF_BYTES)
     review_section = _extract_review_section(harness_text)
-    if merge_mode != "validated-auto":
+    if merge_mode != "validated-auto" and not audit_only:
         return _make_result(
             "NEEDS_OWNER",
             EXIT_NEEDS_OWNER,
@@ -988,7 +1004,8 @@ def run_gatekeeper(args):
             author=resolved_author,
             max_diff_bytes=max_diff_bytes,
             summary=f"Base `.claude/harness.md` merge mode is '{merge_mode or 'unset'}', not 'validated-auto'.",
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     files_proc = _run_cmd(
@@ -1028,24 +1045,26 @@ def run_gatekeeper(args):
     ]
     matched_owner_paths = [f for f in files if unwrap.matches_owner_gated_path(f, all_owner_paths)]
 
-    # Stage 3: Required CI checks
-    chk_proc = _run_cmd(["gh", "pr", "checks", str(pr_num), "--repo", repo, "--required"], env=gh_env)
-    if chk_proc.returncode != 0 or not (chk_proc.stdout or "").strip():
-        detail = (chk_proc.stderr or chk_proc.stdout or "").strip().splitlines()
-        msg = detail[-1][:200] if detail else "required checks not passing or none configured"
-        return _make_result(
-            "BLOCKED",
-            EXIT_BLOCKED,
-            "REQUIRED_CHECKS_NOT_PASSING",
-            repo,
-            pr_num,
-            sha=head_sha,
-            author=resolved_author,
-            max_diff_bytes=max_diff_bytes,
-            matched_owner_paths=matched_owner_paths,
-            summary=f"Required CI checks did not pass: {msg}",
-            dry_run=args.dry_run,
-        )
+    # Stage 3: Required CI checks (skipped in --audit-only mode so pre-merge audits work on draft/unprotected repos)
+    if not audit_only:
+        chk_proc = _run_cmd(["gh", "pr", "checks", str(pr_num), "--repo", repo, "--required"], env=gh_env)
+        if chk_proc.returncode != 0 or not (chk_proc.stdout or "").strip():
+            detail = (chk_proc.stderr or chk_proc.stdout or "").strip().splitlines()
+            msg = detail[-1][:200] if detail else "required checks not passing or none configured"
+            return _make_result(
+                "BLOCKED",
+                EXIT_BLOCKED,
+                "REQUIRED_CHECKS_NOT_PASSING",
+                repo,
+                pr_num,
+                sha=head_sha,
+                author=resolved_author,
+                max_diff_bytes=max_diff_bytes,
+                matched_owner_paths=matched_owner_paths,
+                summary=f"Required CI checks did not pass: {msg}",
+                dry_run=effective_dry_run,
+                audit_only=audit_only,
+            )
 
     # Stage 4: Commit-pinned diff, quota round cap, & risk-tiered cross-model validator
     diff_proc = _run_cmd(
@@ -1266,9 +1285,10 @@ def run_gatekeeper(args):
             )
 
     if verdict_obj["verdict"] == "BLOCKED":
-        _log_run("BLOCKED", "VALIDATOR_BLOCKED", verdict_obj)
+        status_out = "AUDIT_BLOCKED" if audit_only else "BLOCKED"
+        _log_run(status_out, "VALIDATOR_BLOCKED", verdict_obj)
         return _make_result(
-            "BLOCKED",
+            status_out,
             EXIT_BLOCKED,
             "VALIDATOR_BLOCKED",
             repo,
@@ -1284,12 +1304,14 @@ def run_gatekeeper(args):
             blockers=verdict_obj["blockers"],
             matched_owner_paths=matched_owner_paths,
             summary=verdict_obj["summary"],
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
     if verdict_obj["verdict"] == "NEEDS_OWNER":
-        _log_run("NEEDS_OWNER", "VALIDATOR_NEEDS_OWNER", verdict_obj)
+        status_out = "AUDIT_NEEDS_OWNER" if audit_only else "NEEDS_OWNER"
+        _log_run(status_out, "VALIDATOR_NEEDS_OWNER", verdict_obj)
         return _make_result(
-            "NEEDS_OWNER",
+            status_out,
             EXIT_NEEDS_OWNER,
             "VALIDATOR_NEEDS_OWNER",
             repo,
@@ -1305,13 +1327,15 @@ def run_gatekeeper(args):
             blockers=verdict_obj["blockers"],
             matched_owner_paths=matched_owner_paths,
             summary=verdict_obj["summary"],
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
         )
 
     if (verdict_obj.get("confidence") == "low" or verdict_obj.get("escalate")) and not args.owner_approved:
-        _log_run("NEEDS_OWNER", "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE", verdict_obj)
+        status_out = "AUDIT_NEEDS_OWNER" if audit_only else "NEEDS_OWNER"
+        _log_run(status_out, "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE", verdict_obj)
         return _make_result(
-            "NEEDS_OWNER",
+            status_out,
             EXIT_NEEDS_OWNER,
             "VALIDATOR_LOW_CONFIDENCE_OR_ESCALATE",
             repo,
@@ -1330,7 +1354,32 @@ def run_gatekeeper(args):
                 f"Final {validator_name} ({active_model or 'default'}) verdict signaled low confidence or escalation; "
                 f"owner review required. Summary: {verdict_obj['summary']}"
             ),
-            dry_run=args.dry_run,
+            dry_run=effective_dry_run,
+            audit_only=audit_only,
+        )
+
+    if audit_only:
+        _log_run("AUDIT_READY", "AUDIT_READY", verdict_obj)
+        return _make_result(
+            "AUDIT_READY",
+            EXIT_OK,
+            "AUDIT_READY",
+            repo,
+            pr_num,
+            sha=head_sha,
+            author=resolved_author,
+            validator=validator_name,
+            validator_model=active_model,
+            validator_effort=active_effort,
+            risk_tier=risk_tier,
+            escalated=escalated,
+            max_diff_bytes=max_diff_bytes,
+            matched_owner_paths=matched_owner_paths,
+            summary=verdict_obj["summary"],
+            merged=False,
+            dry_run=True,
+            audit_only=True,
+            comment_posted=False,
         )
 
     # Stage 5: Owner-gated path gate & atomic squash-merge
@@ -1515,6 +1564,11 @@ def parse_args(argv=None):
         "--dry-run",
         action="store_true",
         help="Run all validation stages without merging or posting a PR comment.",
+    )
+    parser.add_argument(
+        "--audit-only",
+        action="store_true",
+        help="Run independent cross-model diff audit only (works on draft PRs and repos without Mode: validated-auto; never merges).",
     )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON output.")
     return parser.parse_args(argv)

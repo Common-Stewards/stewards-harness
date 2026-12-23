@@ -623,6 +623,47 @@ class ValidatedMergeTests(unittest.TestCase):
         self.assertTrue(res_dry["dry_run"])
         self.assertEqual([c for c in calls if c["cmd"][:3] == ["gh", "pr", "merge"]], [])
 
+    def test_audit_only_mode_draft_and_non_auto_repos(self):
+        # Draft PR without .claude/harness.md (404) and touching owner-gated paths still runs independent audit
+        res_ok, calls = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--audit-only"],
+            pr_meta=_base_pr_meta(isDraft=True, mergeStateStatus="DIRTY"),
+            harness_rc=1,
+            harness_stderr="HTTP 404 Not Found",
+            files_stdout=".github/workflows/check.yml\n",
+            checks_rc=1,
+            checks_stdout="",
+        )
+        self.assertEqual(res_ok["exit_code"], 0)
+        self.assertEqual(res_ok["status"], "AUDIT_READY")
+        self.assertEqual(res_ok["reason_code"], "AUDIT_READY")
+        self.assertTrue(res_ok["audit_only"])
+        self.assertTrue(res_ok["dry_run"])
+        self.assertFalse(res_ok["merged"])
+        self.assertIn(".github/workflows/check.yml", res_ok["matched_owner_paths"])
+        self.assertEqual([c for c in calls if c["cmd"][:3] == ["gh", "pr", "merge"]], [])
+        self.assertEqual([c for c in calls if c["cmd"][:3] == ["gh", "pr", "checks"]], [])
+
+        # BLOCKED verdict under --audit-only returns AUDIT_BLOCKED (exit 3)
+        res_blk, _ = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--audit-only"],
+            pr_meta=_base_pr_meta(isDraft=True),
+            validator_verdict=_verdict(verdict="BLOCKED", blockers=["missing error check"]),
+        )
+        self.assertEqual(res_blk["exit_code"], 3)
+        self.assertEqual(res_blk["status"], "AUDIT_BLOCKED")
+        self.assertTrue(res_blk["audit_only"])
+        self.assertEqual(res_blk["blockers"], ["missing error check"])
+
+        # NEEDS_OWNER verdict under --audit-only returns AUDIT_NEEDS_OWNER (exit 2)
+        res_own, _ = self._run_with_mocks(
+            ["9", "--repo", "example-org/example-repo", "--audit-only"],
+            validator_verdict=_verdict(verdict="NEEDS_OWNER", summary="Needs owner check"),
+        )
+        self.assertEqual(res_own["exit_code"], 2)
+        self.assertEqual(res_own["status"], "AUDIT_NEEDS_OWNER")
+        self.assertTrue(res_own["audit_only"])
+
 
 if __name__ == "__main__":
     unittest.main()
