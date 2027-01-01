@@ -2,6 +2,17 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.4
+
+Refined `team-harness` (`improve-harness/SKILL.md`, `improve-harness/principles.md`) with bounded post-approval candidate comparison and observed-failure unchanged-state test-loop guidance, keeping `templates/harness.md` and all other plugins unchanged.
+
+- **Bounded post-approval candidate comparison (`improve-harness/SKILL.md`):**
+  - Extended `## 4. Decide and apply` with a repo-agnostic, single-round comparison of at most two candidate edits against the baseline under matched conditions when wording trade-offs are unclear, gated strictly after owner approval and requiring measured eval lift or fewer words without weakening guardrail, citation, or approval boundaries.
+  - Added `its URL` to the closing source-citation line in `## 4. Decide and apply` after Opus 5.6 eval probing caught literal omission of the cited URL on `improve-harness-propose-and-cite`.
+- **Observed-failure test-loop bound & provenance (`improve-harness/principles.md`):**
+  - Extended `v0.8.2`'s observed-failure steering rule with unchanged-state test-loop bounds (skip re-running a passing check only while its code, config, and inputs are unchanged) so post-fix regression checks are never suppressed.
+  - Added `google-research/harness2` (`arXiv:2610.14224`, Apache-2.0) and Addy Osmani Opus 5.6 prompting notes under `Read 2026-12-23.` in `## Sources`, recording what was adopted and explicitly skipped (no autonomous guardrail self-editing, no preemptive root-`CLAUDE.md` boilerplate, no off-scope UI chat tips).
+
 ## 0.8.3
 
 Allowed Claude Artifacts private artifact saves (`publish_files@claude-artifacts`, `publish_version@claude-artifacts`) without interactive confirmation in `team-harness` (`guard_actions.py`). Other plugins are unchanged.
