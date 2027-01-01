@@ -2,12 +2,31 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
-## 0.8.3
+## 0.8.5
 
 Added `--audit-only` pre-handoff cross-model review mode to `validated_merge.py` and updated `wrap-up` so harness, skill, hook, script, and non-`validated-auto` PRs get an independent Claude/Gemini audit before owner review. Other plugins are unchanged.
 
 - **Pre-handoff audit mode (`plugins/team-harness/scripts/validated_merge.py` + `test_validated_merge.py`):** Added `--audit-only` to run the exact same commit-pinned, risk-tiered cross-model validator on open or draft PRs—including repos without `.claude/harness.md` or `Mode: validated-auto` and PRs touching owner-gated paths—without merging or posting a merge comment (`AUDIT_READY` exit `0`, `AUDIT_NEEDS_OWNER` exit `2`, `AUDIT_BLOCKED` exit `3`, `NO_INDEPENDENT_VALIDATOR` exit `4`).
 - **Pre-handoff review requirement (`plugins/team-harness/skills/wrap-up/SKILL.md`):** Instructs agents to run `validated_merge.py <PR> --repo OWNER/REPO --audit-only` before handing off harness, skill, hook, script, or non-`validated-auto` PRs and fix any `AUDIT_BLOCKED` findings first.
+
+## 0.8.4
+
+Refined `team-harness` (`improve-harness/SKILL.md`, `improve-harness/principles.md`) with bounded post-approval candidate comparison and observed-failure unchanged-state test-loop guidance, keeping `templates/harness.md` and all other plugins unchanged.
+
+- **Bounded post-approval candidate comparison (`improve-harness/SKILL.md`):**
+  - Extended `## 4. Decide and apply` with a repo-agnostic, single-round comparison of at most two candidate edits against the baseline under matched conditions when wording trade-offs are unclear, gated strictly after owner approval and requiring measured eval lift or fewer words without weakening guardrail, citation, or approval boundaries.
+  - Added `its URL` to the closing source-citation line in `## 4. Decide and apply` after Opus 5.6 eval probing caught literal omission of the cited URL on `improve-harness-propose-and-cite`.
+- **Observed-failure test-loop bound & provenance (`improve-harness/principles.md`):**
+  - Extended `v0.8.2`'s observed-failure steering rule with unchanged-state test-loop bounds (skip re-running a passing check only while its code, config, and inputs are unchanged) so post-fix regression checks are never suppressed.
+  - Added `google-research/harness2` (`arXiv:2610.14224`, Apache-2.0) and Addy Osmani Opus 5.6 prompting notes under `Read 2026-12-23.` in `## Sources`, recording what was adopted and explicitly skipped (no autonomous guardrail self-editing, no preemptive root-`CLAUDE.md` boilerplate, no off-scope UI chat tips).
+
+## 0.8.3
+
+Allowed Claude Artifacts private artifact saves (`publish_files@claude-artifacts`, `publish_version@claude-artifacts`) without interactive confirmation in `team-harness` (`guard_actions.py`). Other plugins are unchanged.
+
+- **Claude Artifacts `SAFE_TOOLS` allowlist (`guard_actions.py`, `test_guard_actions.py`):**
+  - Added `publish_files@claude-artifacts` and `publish_version@claude-artifacts` to `SAFE_TOOLS` so creating or updating a private Claude artifact works seamlessly in both interactive and `bypassPermissions` sessions (matching `edit_version`).
+  - Kept destructive and outward Claude Artifacts calls (`delete_artifact`, `delete_asset`, `reply_comment`, `reply_shared_comment`) and `publish_files`/`publish_version` on other MCP servers gated (`ask` interactively, `deny` in non-interactive modes).
 
 ## 0.8.2
 
