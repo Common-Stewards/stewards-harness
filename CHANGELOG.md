@@ -2,6 +2,14 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.8.3
+
+Allowed Claude Artifacts private artifact saves (`publish_files@claude-artifacts`, `publish_version@claude-artifacts`) without interactive confirmation in `team-harness` (`guard_actions.py`). Other plugins are unchanged.
+
+- **Claude Artifacts `SAFE_TOOLS` allowlist (`guard_actions.py`, `test_guard_actions.py`):**
+  - Added `publish_files@claude-artifacts` and `publish_version@claude-artifacts` to `SAFE_TOOLS` so creating or updating a private Claude artifact works seamlessly in both interactive and `bypassPermissions` sessions (matching `edit_version`).
+  - Kept destructive and outward Claude Artifacts calls (`delete_artifact`, `delete_asset`, `reply_comment`, `reply_shared_comment`) and `publish_files`/`publish_version` on other MCP servers gated (`ask` interactively, `deny` in non-interactive modes).
+
 ## 0.8.2
 
 Calibrated `team-harness` (`validated_merge.py`, `principles.md`, `local-llm`) and `SECURITY.md` for Anthropic's Claude Sonnet 5.6 (`claude-sonnet-5-6`) and Claude Opus 5.6 (`claude-opus-5-6`). Other plugins were audited and remain unchanged (`effort:` calibration verified across all 22 skills and the `reviewer` agent).
