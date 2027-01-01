@@ -64,8 +64,41 @@ class Connectors(unittest.TestCase):
                              ("claude_ai_Notion", "notion-update-page"), ("claude_ai_Airtable", "list_records_for_table"),
                              ("claude_ai_Tally", "create_blocks"), ("claude_ai_Tally", "remove_blocks"),
                              ("claude_ai_Tally", "send_feedback"), ("claude_ai_Google_Docs", "update_doc"),
-                             ("claude_ai_OpenRush", "audit_site")]:
+                             ("claude_ai_OpenRush", "audit_site"),
+                             ("claude-artifacts", "publish_files"), ("claude-artifacts", "publish_version"),
+                             ("claude_ai_claude-artifacts", "publish_files")]:
             self.assertIsNone(mcp(server, tool), f"{server} {tool}")
+
+    def test_claude_artifacts_publish_safe_in_bypass_while_destructive_and_replies_stay_gated(self):
+        cfg = unwrap.GuardConfig()
+        for tool in ("publish_files", "publish_version"):
+            self.assertIsNone(
+                guard.decide(
+                    {
+                        "tool_name": f"mcp__claude-artifacts__{tool}",
+                        "tool_input": {},
+                        "permission_mode": "bypassPermissions",
+                    },
+                    config=cfg,
+                )[0],
+                tool,
+            )
+            # Scoped strictly to claude-artifacts; other servers keep `ask`.
+            self.assertEqual(mcp("other_cms", tool, config=cfg), "ask", f"other_cms {tool}")
+        for tool in ("delete_artifact", "delete_asset", "reply_comment", "reply_shared_comment"):
+            self.assertEqual(mcp("claude-artifacts", tool, config=cfg), "ask", f"claude-artifacts {tool}")
+            self.assertEqual(
+                guard.decide(
+                    {
+                        "tool_name": f"mcp__claude-artifacts__{tool}",
+                        "tool_input": {},
+                        "permission_mode": "bypassPermissions",
+                    },
+                    config=cfg,
+                )[0],
+                "deny",
+                f"claude-artifacts {tool} in bypassPermissions",
+            )
 
     def test_ad_spend_is_refused(self):
         ads = "claude_ai_Adspirer_Ads_Performance_Marketing_Agent"

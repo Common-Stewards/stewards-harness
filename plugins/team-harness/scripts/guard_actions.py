@@ -50,8 +50,11 @@ ASK_VERBS = {
 # Words that mark a destructive or outward call wherever they sit in the name ("kv_namespace_delete").
 ASK_ANYWHERE = {"delete", "trash", "publish", "deploy", "send", "share", "blast", "invite"}
 # Names that start with an ask verb but only change our own files.
-SAFE_TOOLS = {"remove-background", "request-outline-review", "report_missing_capability", "send_feedback@tally",
-              "remove_blocks@tally", "remove_pages@tally", "remove_questions@tally"}   # Tally edits stay unpublished
+SAFE_TOOLS = {
+    "remove-background", "request-outline-review", "report_missing_capability", "send_feedback@tally",
+    "remove_blocks@tally", "remove_pages@tally", "remove_questions@tally",  # Tally edits stay unpublished
+    "publish_files@claude-artifacts", "publish_version@claude-artifacts",   # Claude Artifacts private artifact saves
+}
 # Connectors where almost any write reaches people outside the team: email, invitations, event pages,
 # campaigns. Here every call that isn't a read waits for a yes, except the drafting and filing listed.
 OUTWARD = {
