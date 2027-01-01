@@ -2,7 +2,7 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
-## 0.8.3
+## 0.8.4
 
 Refined `team-harness` (`improve-harness/SKILL.md`, `improve-harness/principles.md`) with bounded post-approval candidate comparison and observed-failure unchanged-state test-loop guidance, keeping `templates/harness.md` and all other plugins unchanged.
 
@@ -12,6 +12,14 @@ Refined `team-harness` (`improve-harness/SKILL.md`, `improve-harness/principles.
 - **Observed-failure test-loop bound & provenance (`improve-harness/principles.md`):**
   - Extended `v0.8.2`'s observed-failure steering rule with unchanged-state test-loop bounds (skip re-running a passing check only while its code, config, and inputs are unchanged) so post-fix regression checks are never suppressed.
   - Added `google-research/harness2` (`arXiv:2610.14224`, Apache-2.0) and Addy Osmani Opus 5.6 prompting notes under `Read 2026-12-23.` in `## Sources`, recording what was adopted and explicitly skipped (no autonomous guardrail self-editing, no preemptive root-`CLAUDE.md` boilerplate, no off-scope UI chat tips).
+
+## 0.8.3
+
+Allowed Claude Artifacts private artifact saves (`publish_files@claude-artifacts`, `publish_version@claude-artifacts`) without interactive confirmation in `team-harness` (`guard_actions.py`). Other plugins are unchanged.
+
+- **Claude Artifacts `SAFE_TOOLS` allowlist (`guard_actions.py`, `test_guard_actions.py`):**
+  - Added `publish_files@claude-artifacts` and `publish_version@claude-artifacts` to `SAFE_TOOLS` so creating or updating a private Claude artifact works seamlessly in both interactive and `bypassPermissions` sessions (matching `edit_version`).
+  - Kept destructive and outward Claude Artifacts calls (`delete_artifact`, `delete_asset`, `reply_comment`, `reply_shared_comment`) and `publish_files`/`publish_version` on other MCP servers gated (`ask` interactively, `deny` in non-interactive modes).
 
 ## 0.8.2
 
