@@ -32,7 +32,7 @@ Work in the main conversation by default. Use a subagent only for independent wo
 - Name the exact actions an approval rule covers, and name the steps that need no approval. A general instruction to act more freely has no effect.
 - Write an exception into the rule it modifies.
 - Leave out capitals for emphasis, repeated rules, and instructions about how much to think or to write internal reasoning into the reply (effort settings control thinking, and reasoning-in-reply prompts can trigger `reasoning_extraction` refusals on Claude 5.6 that never fall back).
-- Add model-specific steering only after observing a concrete failure, and prune outdated formatting or terse-grammar overrides: Sonnet 5.6 follows formatting rules literally (and can over-suppress Markdown), Opus 5.6 writes more naturally without terse-style overrides, and 5.6 time estimates assume the model does the work unless told a person will.
+- Add model-specific steering only after observing a concrete failure, and prune outdated formatting or terse-grammar overrides: Sonnet 5.6 follows formatting rules literally (and can over-suppress Markdown), Opus 5.6 writes more naturally without terse-style overrides (and if repeated redundant test re-runs are observed, bound them by unchanged state—skip re-running a passing check only while its code, config, and inputs are unchanged), and 5.6 time estimates assume the model does the work unless told a person will.
 - Tell unattended workers which stops are unwanted (stopping to summarize, to offer, or to ask when nothing is blocked) and which are wanted (nothing can move without the owner, or the blocker is deliberate).
 - For code the model maintains, say that the codebase is its own if you want it to merge repeated code. Leave that out where changes should stay minimal.
 - Final reports are written for a reader who saw none of the work: key points first, plain words, full sentences.
@@ -67,6 +67,12 @@ Read 2026-12-23.
 - Effort: https://platform.claude.com/docs/en/build-with-claude/effort
   - Taken: `medium` default effort calibration across Sonnet 5.6 and Opus 5.6; explicit `--effort` pairing in `validated_merge.py` (`medium` for routine Sonnet, `high` for high-risk or escalated Opus); banning reasoning-in-reply prompts (`reasoning_extraction` refusals); pruning all-caps emphasis and adding diff-grounded completeness wording in the offline validator prompt; applying model-specific steering only when observed rather than preemptively bloating Claude Code skills; documenting direct API 5.6 breaking changes and Opus 5.6's 30-day Covered Model retention boundary in `local-llm` and `SECURITY.md`.
   - Not taken: preemptive API-only system-prompt snippets inside Claude Code skills (Anthropic notes Claude Code builds its own prompts and to add snippets only for observed regressions); raising routine skills to `xhigh`/`max` effort; computer-use batching, webpage publish-before-test, custom compaction, or server-side fallback beta headers (not used by this plugin's CLI skills).
+- Google Research, "Harness²" (`google-research/harness2`, Apache-2.0): https://github.com/google-research/harness2 and https://arxiv.org/abs/2610.14224
+  - Taken: bounded post-approval two-candidate comparison against baseline under matched conditions when a wording trade-off is unclear (`improve-harness/SKILL.md`), keeping a winner only on measured eval lift or fewer words without weakening guardrails.
+  - Not taken: autonomous self-editing of guardrails, hooks, or prompts and automated experience-library rewriting (incompatible with owner-approved steering boundaries).
+- Addy Osmani, Claude Opus 5.6 prompting guidance (`claude.dev`; reviewed from 2026-12-22 intake notes, direct article URL not fetched)
+  - Taken: observed-failure, unchanged-state test-loop bound guidance in `principles.md` (goal/criteria framing and `medium` default effort were already covered by `0.6.0` and `0.8.2`).
+  - Not taken: preemptive root-`CLAUDE.md` test-loop boilerplate before observing redundant re-runs; end-user UI screenshot chat tips (not a harness-authoring rule for general repositories).
 
 Read 2026-12-08.
 
