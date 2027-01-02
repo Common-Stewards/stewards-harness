@@ -2,6 +2,15 @@
 
 Every change to a skill, agent, hook, script or template updates the affected plugin's `version` in `plugins/<name>/.claude-plugin/plugin.json` and adds a section here. Tag each release after it merges (`v<version>`).
 
+## 0.9.0
+
+Added the client-agnostic `video-resolve` plugin (`0.9.0`, Apache-2.0) for one-pass DaVinci Resolve Studio 21.2.2+ timeline builds, org brand-profile overlays, and proactive edit-drive storage hygiene. Other plugins are unchanged.
+
+- **New `video-resolve` plugin (`plugins/video-resolve/`):**
+  - `skills/davinci-resolve/SKILL.md` plus parameterized `scripts/prepare.py`, `scripts/build.py`, and stdlib-only `scripts/test_video_resolve.py` (wired into `.github/workflows/check.yml`).
+  - **Brand-profile layering (`schemas/brand-profile.schema.json`, `examples/brand-profile.example.json`):** Client repositories supply a lightweight JSON brand profile (`--brand` or `"brand_profile"`) for fonts, Text+ font metrics, color themes, Project Manager folder, safe areas/UI exclusion rails, and consent keywords—inheriting core fixes automatically while retaining version-pinning and full-fork escape hatches.
+  - **Resolve 21.2.2 lifecycle, Edit-page Inspector templates, & proactive storage hygiene:** Wraps label comps in a `GroupOperator` named `Template` with published Edit-page Inspector inputs (`Title`, `Text`, sizes, top-left-anchored `Box_Shape` width/height, positions) and reconnects `MediaOut` after `ImportFusionComp`; enforces one project per reel with versioned timelines archived under `00_Timelines/Archive`, cross-bin `ImportMedia()` deduplication, `CloseProject()` before `DeleteProject()` in `verify()` (checking title, body, and connected `MediaOut`) and failure rollback, OS-drive output guards, `--sheet --clean-stills`, `cleanup_scratch()`, and read-only `--audit` bloat reporting.
+
 ## 0.8.5
 
 Added `--audit-only` pre-handoff cross-model review mode to `validated_merge.py` and updated `wrap-up` so harness, skill, hook, script, and non-`validated-auto` PRs get an independent Claude/Gemini audit before owner review. Other plugins are unchanged.

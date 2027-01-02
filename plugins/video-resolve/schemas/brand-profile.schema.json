@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DaVinci Resolve Brand Profile",
+  "description": "Org-specific visual styling, font metrics, Resolve folder defaults, and safe-area rules consumed by video-resolve scripts.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Human-readable organization or brand name."
+    },
+    "project_folder": {
+      "type": "string",
+      "description": "Default DaVinci Resolve Project Manager folder (e.g. '01_Client')."
+    },
+    "font_family": {
+      "type": "string",
+      "description": "Font family name as registered in Fusion Text+."
+    },
+    "font_files": {
+      "type": "object",
+      "properties": {
+        "bold": { "type": "string" },
+        "medium": { "type": "string" }
+      },
+      "required": ["bold", "medium"],
+      "additionalProperties": false
+    },
+    "text_metrics": {
+      "type": "object",
+      "properties": {
+        "scale": { "type": "number", "exclusiveMinimum": 0 },
+        "line_spacing": { "type": "number", "exclusiveMinimum": 0 },
+        "drop": { "type": "number" },
+        "title_size": { "type": "number", "exclusiveMinimum": 0 },
+        "body_size": { "type": "number", "exclusiveMinimum": 0 },
+        "solo_size": { "type": "number", "exclusiveMinimum": 0 },
+        "pad": { "type": "number", "minimum": 0 },
+        "lead": { "type": "number", "exclusiveMinimum": 0 },
+        "title_gap": { "type": "number", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "text_color": {
+      "type": "array",
+      "items": { "type": "number", "minimum": 0, "maximum": 1 },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Normalized RGB (0..1) text color."
+    },
+    "box_alpha": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "default_theme": {
+      "type": "string"
+    },
+    "themes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": { "type": "number", "minimum": 0, "maximum": 1 },
+        "minItems": 3,
+        "maxItems": 3
+      }
+    },
+    "safe_areas": {
+      "type": "object",
+      "description": "Per-resolution safe box [left, top, right, bottom] and optional UI exclusion rectangles.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "box": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "exclusions": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": { "type": "number" },
+              "minItems": 4,
+              "maxItems": 4
+            }
+          }
+        },
+        "required": ["box"],
+        "additionalProperties": false
+      }
+    },
+    "consent_keywords": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  },
+  "additionalProperties": false
+}
