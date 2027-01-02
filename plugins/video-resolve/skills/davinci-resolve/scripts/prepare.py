@@ -52,14 +52,6 @@ MARKER_COLORS = {
 PROXY_RE = re.compile(r"(?:_ResolveFree|_PreGraded|_SYNCED_|[/\\]work[/\\]pictures)", re.I)
 VER_RE = re.compile(r"^(?:(.*?)[\s_-]+)?v(\d+(?:\.\d+)?)(?:\s*\(([^)]*)\))?$", re.I)
 GENERATED_STILL_RE = re.compile(r"^\d{5}\s+.+\.jpg$", re.I)
-CONSENT_NEGATION_RE = re.compile(
-    r"\b(?:no|not|without|missing|pending|unconfirmed|awaiting|needed|needs|check|tbd|false|none)\b",
-    re.I,
-)
-CONSENT_POSITIVE_RE = re.compile(
-    r"(?:^|[,;(\s])consent\s+on\s+file(?:\s*[:=-]\s*(?:yes|true|confirmed))?(?:$|[,;)\s])",
-    re.I,
-)
 LOW_SPACE_GB = 50.0
 
 
@@ -121,7 +113,16 @@ def load_brand(spec, spec_path, brand_override=None):
     with open(p, encoding="utf8") as fh:
         data = json.load(fh)
     for k, v in data.items():
-        if isinstance(v, dict) and isinstance(brand.get(k), dict) and k not in ("themes", "safe_areas"):
+        if k == "consent_keywords" and isinstance(v, list):
+            seen = {str(x).lower() for x in brand.get("consent_keywords") or []}
+            merged = list(brand.get("consent_keywords") or [])
+            for kw in v:
+                s_kw = str(kw).strip()
+                if s_kw and s_kw.lower() not in seen:
+                    merged.append(s_kw)
+                    seen.add(s_kw.lower())
+            brand["consent_keywords"] = merged
+        elif isinstance(v, dict) and isinstance(brand.get(k), dict) and k not in ("themes", "safe_areas"):
             brand[k].update(v)
         else:
             brand[k] = v
@@ -136,15 +137,8 @@ def _consent_regex(brand):
     return re.compile(r"\b(?:" + "|".join(parts) + r")\b", re.I)
 
 
-def _has_confirmed_consent(clip, who):
-    flag = clip.get("consent_confirmed")
-    if flag is True:
-        return True
-    if flag is False:
-        return False
-    if CONSENT_NEGATION_RE.search(who):
-        return False
-    return bool(CONSENT_POSITIVE_RE.search(who))
+def _has_confirmed_consent(clip, _who=None):
+    return clip.get("consent_confirmed") is True
 
 
 def _is_generated_still(path):
@@ -230,8 +224,11 @@ def prepare(path, brand_override=None, measure_fn=None):
         clip_dir = os.path.dirname(os.path.abspath(f))
         if _is_same_or_subpath(s["check_dir"], clip_dir):
             bad.append(f"check_dir ({s['check_dir']}) must not overlap clip {idx + 1} source directory ({clip_dir})")
-        if s.get("media_root") and not os.path.normcase(os.path.abspath(f)).startswith(os.path.normcase(os.path.abspath(s["media_root"]))):
-            bad.append(f"not on the edit drive {s['media_root']}: {f}")
+        if s.get("media_root"):
+            mr = os.path.normcase(os.path.abspath(s["media_root"])).rstrip(os.sep)
+            fp = os.path.normcase(os.path.abspath(f))
+            if fp != mr and not fp.startswith(mr + os.sep):
+                bad.append(f"not on the edit drive {s['media_root']}: {f}")
         if PROXY_RE.search(f):
             notes.append(f"clip {idx + 1} looks like a transcoded/work copy ({os.path.basename(f)}); Resolve Studio reads 10-bit HEVC originals directly")
         if c["src"][1] <= c["src"][0]:

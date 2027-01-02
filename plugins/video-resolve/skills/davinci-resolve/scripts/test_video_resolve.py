@@ -692,10 +692,14 @@ def test_consent_and_still_deletion_guards():
                 "labels": [{"name": "L1", "t": [0.5, 3.0], "at": [60, 300], "body": "Hello"}],
             }
 
-        # 1. Negated / pending / minor consent wordings MUST FAIL (no fail-open substring bypass)
+        # 1. Any consent keyword without explicit consent_confirmed: true MUST FAIL (including negated, revoked, expired, declined, free-text)
         for label_case, clip_extra in (
             ("negated", {"who_is_in_frame": "guest child, no consent on file"}),
             ("pending", {"who_is_in_frame": "guest child (consent on file: pending)"}),
+            ("revoked", {"who_is_in_frame": "guest child, consent on file revoked"}),
+            ("expired", {"who_is_in_frame": "guest child, consent on file (expired)"}),
+            ("declined", {"who_is_in_frame": "consent on file for parent; child declined"}),
+            ("freetext_only", {"who_is_in_frame": "guest child, consent on file"}),
             ("minor", {"who_is_in_frame": "minor at event"}),
             ("explicit_false", {"who_is_in_frame": "guest child, consent on file", "consent_confirmed": False}),
         ):
@@ -708,11 +712,25 @@ def test_consent_and_still_deletion_guards():
                 rc = prep.prepare(sp, measure_fn=_fake_measure)
             assert rc == 1 and "needs human consent confirmation" in buf.getvalue(), (label_case, buf.getvalue())
 
-        # 2. Explicit consent_confirmed: true AND positive non-negated wording PASS; unannotated clips still reported individually
+        # 1b. Custom brand profile with narrow consent_keywords MUST union with built-in defaults (still catches "minor" and custom term)
+        custom_brand = os.path.join(td, "custom_brand.json")
+        with open(custom_brand, "w", encoding="utf8") as fh:
+            json.dump({"consent_keywords": ["visitor"]}, fh)
+        for label_case, who_val in (("default_minor", "minor at event"), ("custom_visitor", "visitor on tour")):
+            sp = os.path.join(td, f"brand_consent_{label_case}.json")
+            c = {"file": clip_a, "src": [0, 100], "src_fps": 23.976, "at": 0, "who_is_in_frame": who_val}
+            with open(sp, "w", encoding="utf8") as fh:
+                json.dump(_make_spec([c]), fh)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp, brand_override=custom_brand, measure_fn=_fake_measure)
+            assert rc == 1 and "needs human consent confirmation" in buf.getvalue(), (label_case, buf.getvalue())
+
+        # 2. Explicit consent_confirmed: true PASSES; unannotated clips still reported individually
         sp_ok = os.path.join(td, "consent_ok.json")
         clips_ok = [
             {"file": clip_a, "src": [0, 50], "src_fps": 23.976, "at": 0, "who_is_in_frame": "minor at event", "consent_confirmed": True},
-            {"file": clip_a, "src": [50, 100], "src_fps": 23.976, "at": 50, "who_is_in_frame": "guest child, consent on file"},
+            {"file": clip_a, "src": [50, 100], "src_fps": 23.976, "at": 50, "who_is_in_frame": "guest child", "consent_confirmed": True},
             {"file": clip_a, "src": [100, 150], "src_fps": 23.976, "at": 100},
         ]
         with open(sp_ok, "w", encoding="utf8") as fh:

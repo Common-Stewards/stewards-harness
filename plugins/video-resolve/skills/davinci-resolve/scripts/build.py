@@ -559,7 +559,8 @@ def build(resolve, spec):
                 recordFrame=S + c["at"],
             )
             for c in s["clips"]
-        ])
+        ]) or []
+        assert len(items) == len(s["clips"]), f"AppendToTimeline returned {len(items)} items for {len(s['clips'])} clips"
         for c, it in zip(s["clips"], items):
             assert it and it.GetStart() - S == c["at"], f"{c['file']} did not land at {c['at']}"
             if c.get("follow"):
