@@ -8,8 +8,11 @@ Never renders video and never deletes an existing project or original file.
 import glob
 import json
 import os
+import re
 import tempfile
 import time
+
+GENERATED_STILL_RE = re.compile(r"^\d{5}\s+.+\.jpg$", re.I)
 
 DEFAULT_TEXT_COLOR = (0.96, 0.96, 0.96)
 DEFAULT_ACCENT = (0.16, 0.2, 0.24)
@@ -455,13 +458,28 @@ def _is_same_or_subpath(a, b):
     return aa == bb or aa.startswith(bb + os.sep) or bb.startswith(aa + os.sep)
 
 
+def _is_generated_still(path):
+    return bool(GENERATED_STILL_RE.match(os.path.basename(path)))
+
+
+def _assert_safe_check_dir(s):
+    assert not _is_same_or_subpath(s["check_dir"], s["out_dir"]), "check_dir must be separate from out_dir"
+    for idx, c in enumerate(s.get("clips") or []):
+        f = c.get("file")
+        if f:
+            clip_dir = os.path.dirname(os.path.abspath(f))
+            assert not _is_same_or_subpath(s["check_dir"], clip_dir), (
+                f"check_dir ({s['check_dir']}) must not overlap clip {idx + 1} source directory ({clip_dir})"
+            )
+
+
 def build(resolve, spec):
     s, pm = load(spec), resolve.GetProjectManager()
     cfg = _brand_cfg(s)
     drp, drt = files(s)
     for f in (drp, drt):
         assert not os.path.exists(f), "already exists, pick a new timeline name: " + f
-    assert not _is_same_or_subpath(s["check_dir"], s["out_dir"]), "check_dir must be separate from out_dir"
+    _assert_safe_check_dir(s)
     os.makedirs(s["out_dir"], exist_ok=True)
     _open_project_folder(pm, s.get("project_folder"))
 
@@ -563,7 +581,8 @@ def build(resolve, spec):
 
         os.makedirs(s["check_dir"], exist_ok=True)
         for stale in glob.glob(os.path.join(s["check_dir"], "*.jpg")):
-            os.remove(stale)
+            if _is_generated_still(stale):
+                os.remove(stale)
         for lbl in s["labels"]:
             f = sum(lbl["frames"]) // 2
             tl.SetCurrentTimecode(tc(S + f, base))
@@ -661,16 +680,17 @@ def verify(resolve, spec):
 
 
 def cleanup_scratch(spec):
-    """Remove only current-run scratch (SPEC.ready.json + loose check_dir/*.jpg); never deletes deliverables or originals."""
+    """Remove only current-run scratch (SPEC.ready.json + generated check_dir/NNNNN *.jpg); never deletes deliverables or originals."""
     spec_path = spec if isinstance(spec, str) else None
     s = load(spec)
-    assert not _is_same_or_subpath(s["check_dir"], s["out_dir"]), "refusing to clean check_dir overlapping out_dir"
+    _assert_safe_check_dir(s)
     removed, freed = [], 0
     if os.path.isdir(s["check_dir"]):
         for jpg in glob.glob(os.path.join(s["check_dir"], "*.jpg")):
-            freed += os.path.getsize(jpg)
-            os.remove(jpg)
-            removed.append(jpg)
+            if _is_generated_still(jpg):
+                freed += os.path.getsize(jpg)
+                os.remove(jpg)
+                removed.append(jpg)
     if spec_path and spec_path.endswith(".ready.json") and os.path.isfile(spec_path):
         freed += os.path.getsize(spec_path)
         os.remove(spec_path)

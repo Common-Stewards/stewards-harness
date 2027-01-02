@@ -41,7 +41,7 @@ DEFAULT_BRAND = {
         }
     },
     "consent_keywords": [
-        "guest", "guests", "child", "children", "kid", "kids", "workshop", "check consent",
+        "guest", "guests", "child", "children", "kid", "kids", "minor", "minors", "workshop", "check consent",
     ],
 }
 
@@ -51,6 +51,15 @@ MARKER_COLORS = {
 }
 PROXY_RE = re.compile(r"(?:_ResolveFree|_PreGraded|_SYNCED_|[/\\]work[/\\]pictures)", re.I)
 VER_RE = re.compile(r"^(?:(.*?)[\s_-]+)?v(\d+(?:\.\d+)?)(?:\s*\(([^)]*)\))?$", re.I)
+GENERATED_STILL_RE = re.compile(r"^\d{5}\s+.+\.jpg$", re.I)
+CONSENT_NEGATION_RE = re.compile(
+    r"\b(?:no|not|without|missing|pending|unconfirmed|awaiting|needed|needs|check|tbd|false|none)\b",
+    re.I,
+)
+CONSENT_POSITIVE_RE = re.compile(
+    r"(?:^|[,;(\s])consent\s+on\s+file(?:\s*[:=-]\s*(?:yes|true|confirmed))?(?:$|[,;)\s])",
+    re.I,
+)
 LOW_SPACE_GB = 50.0
 
 
@@ -127,6 +136,21 @@ def _consent_regex(brand):
     return re.compile(r"\b(?:" + "|".join(parts) + r")\b", re.I)
 
 
+def _has_confirmed_consent(clip, who):
+    flag = clip.get("consent_confirmed")
+    if flag is True:
+        return True
+    if flag is False:
+        return False
+    if CONSENT_NEGATION_RE.search(who):
+        return False
+    return bool(CONSENT_POSITIVE_RE.search(who))
+
+
+def _is_generated_still(path):
+    return bool(GENERATED_STILL_RE.match(os.path.basename(path)))
+
+
 def prepare(path, brand_override=None, measure_fn=None):
     with open(path, encoding="utf8") as fh:
         s = json.load(fh)
@@ -198,11 +222,14 @@ def prepare(path, brand_override=None, measure_fn=None):
     # Clips: existence, edit-drive root, timing, consent, overlaps
     consent_re = _consent_regex(brand)
     track_spans = {}
-    any_who = False
+    unannotated_clips = []
     for idx, c in enumerate(s["clips"]):
         f = c["file"]
         if not os.path.isfile(f):
             bad.append(f"missing file: {f}")
+        clip_dir = os.path.dirname(os.path.abspath(f))
+        if _is_same_or_subpath(s["check_dir"], clip_dir):
+            bad.append(f"check_dir ({s['check_dir']}) must not overlap clip {idx + 1} source directory ({clip_dir})")
         if s.get("media_root") and not os.path.normcase(os.path.abspath(f)).startswith(os.path.normcase(os.path.abspath(s["media_root"]))):
             bad.append(f"not on the edit drive {s['media_root']}: {f}")
         if PROXY_RE.search(f):
@@ -215,11 +242,12 @@ def prepare(path, brand_override=None, measure_fn=None):
             dur = round((c["src"][1] - c["src"][0]) / c["src_fps"] * fps_exact)
             tkey = (c.get("type", "video"), c.get("track", 1))
             track_spans.setdefault(tkey, []).append((c["at"], c["at"] + dur, c.get("name") or os.path.basename(f)))
-        if "who_is_in_frame" in c:
-            any_who = True
-            who = str(c["who_is_in_frame"])
-            if consent_re and consent_re.search(who) and "consent on file" not in who.lower():
-                bad.append(f"clip {idx + 1} ({os.path.basename(f)}): who_is_in_frame='{who}' needs human consent confirmation before building")
+        who = str(c.get("who_is_in_frame") or "").strip()
+        if who:
+            if consent_re and consent_re.search(who) and not _has_confirmed_consent(c, who):
+                bad.append(f"clip {idx + 1} ({os.path.basename(f)}): who_is_in_frame='{who}' needs human consent confirmation (set consent_confirmed: true) before building")
+        else:
+            unannotated_clips.append(f"clip {idx + 1} ({os.path.basename(f)})")
         if c.get("follow"):
             p = c["follow"]["path"]
             if not os.path.isabs(p):
@@ -318,8 +346,8 @@ def prepare(path, brand_override=None, measure_fn=None):
                 if hit(box, [cx - r, cy - r, cx + r, cy + r]):
                     bad.append(f"{n}: box covers the round close-up")
 
-    if not any_who:
-        notes.append("no clip set who_is_in_frame; confirm no unconsented guests/children and no silent talkers before handoff")
+    if unannotated_clips:
+        notes.append(f"clips missing who_is_in_frame ({', '.join(unannotated_clips)}): confirm no unconsented guests/minors and no silent talkers before handoff")
     for note in notes:
         print("note:", note)
     if bad:
@@ -347,14 +375,21 @@ def sheet(folder, out, clean_stills=False):
         ImageDraw.Draw(im).text((i % cols * w + 6, i // cols * h + 6), os.path.basename(f)[:-4], fill="white")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     im.save(out)
-    freed = 0
+    freed, cleaned, skipped = 0, 0, 0
     if clean_stills:
         for f in files:
-            freed += os.path.getsize(f)
-            os.remove(f)
+            if _is_generated_still(f):
+                freed += os.path.getsize(f)
+                os.remove(f)
+                cleaned += 1
+            else:
+                skipped += 1
     msg = f"{len(files)} frames -> {out}"
     if clean_stills:
-        msg += f" (cleaned {len(files)} loose stills, {freed / (1024 ** 2):.1f} MB freed)"
+        msg += f" (cleaned {cleaned} generated stills, {freed / (1024 ** 2):.1f} MB freed"
+        if skipped:
+            msg += f"; preserved {skipped} non-generated .jpg file(s)"
+        msg += ")"
     print(msg)
     return 0
 

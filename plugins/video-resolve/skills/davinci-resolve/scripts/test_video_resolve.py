@@ -561,7 +561,8 @@ def test_build_verify_rollback_and_cleanup():
         fonts_dir = os.path.join(td, "fonts")
         out_dir = os.path.join(td, "out")
         chk_dir = os.path.join(td, "check")
-        media_dir = os.path.join(td, "media")
+        media_parent = os.path.join(td, "media_parent")
+        media_dir = os.path.join(media_parent, "clips")
         for d in (fonts_dir, out_dir, chk_dir, media_dir):
             os.makedirs(d)
         for fn in ("arialbd.ttf", "arial.ttf"):
@@ -659,9 +660,140 @@ def test_build_verify_rollback_and_cleanup():
         assert "Broken Demo" in r.pm.closed
 
 
+def test_consent_and_still_deletion_guards():
+    with tempfile.TemporaryDirectory() as td:
+        fonts_dir = os.path.join(td, "fonts")
+        out_dir = os.path.join(td, "out")
+        chk_dir = os.path.join(td, "check")
+        media_parent = os.path.join(td, "media_parent")
+        media_dir = os.path.join(media_parent, "clips")
+        for d in (fonts_dir, out_dir, chk_dir, media_dir):
+            os.makedirs(d)
+        for fn in ("arialbd.ttf", "arial.ttf"):
+            with open(os.path.join(fonts_dir, fn), "wb") as fh:
+                fh.write(b"TTF")
+        clip_a = os.path.join(media_dir, "clipA.mp4")
+        with open(clip_a, "wb") as fh:
+            fh.write(b"dummy")
+
+        def _make_spec(clips, check_dir=chk_dir):
+            return {
+                "project": "Guard Demo",
+                "timeline": "Guard v1",
+                "width": 1080,
+                "height": 1920,
+                "fps": "23.976",
+                "media_root": media_dir,
+                "out_dir": out_dir,
+                "check_dir": check_dir,
+                "fonts": fonts_dir,
+                "zero": 0,
+                "clips": clips,
+                "labels": [{"name": "L1", "t": [0.5, 3.0], "at": [60, 300], "body": "Hello"}],
+            }
+
+        # 1. Negated / pending / minor consent wordings MUST FAIL (no fail-open substring bypass)
+        for label_case, clip_extra in (
+            ("negated", {"who_is_in_frame": "guest child, no consent on file"}),
+            ("pending", {"who_is_in_frame": "guest child (consent on file: pending)"}),
+            ("minor", {"who_is_in_frame": "minor at event"}),
+            ("explicit_false", {"who_is_in_frame": "guest child, consent on file", "consent_confirmed": False}),
+        ):
+            sp = os.path.join(td, f"consent_{label_case}.json")
+            c = dict({"file": clip_a, "src": [0, 100], "src_fps": 23.976, "at": 0}, **clip_extra)
+            with open(sp, "w", encoding="utf8") as fh:
+                json.dump(_make_spec([c]), fh)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp, measure_fn=_fake_measure)
+            assert rc == 1 and "needs human consent confirmation" in buf.getvalue(), (label_case, buf.getvalue())
+
+        # 2. Explicit consent_confirmed: true AND positive non-negated wording PASS; unannotated clips still reported individually
+        sp_ok = os.path.join(td, "consent_ok.json")
+        clips_ok = [
+            {"file": clip_a, "src": [0, 50], "src_fps": 23.976, "at": 0, "who_is_in_frame": "minor at event", "consent_confirmed": True},
+            {"file": clip_a, "src": [50, 100], "src_fps": 23.976, "at": 50, "who_is_in_frame": "guest child, consent on file"},
+            {"file": clip_a, "src": [100, 150], "src_fps": 23.976, "at": 100},
+        ]
+        with open(sp_ok, "w", encoding="utf8") as fh:
+            json.dump(_make_spec(clips_ok), fh)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = prep.prepare(sp_ok, measure_fn=_fake_measure)
+        assert rc == 0, buf.getvalue()
+        assert "clips missing who_is_in_frame (clip 3 (clipA.mp4))" in buf.getvalue(), buf.getvalue()
+
+        # 3. check_dir overlapping clip source media folder MUST FAIL in prepare(), build(), and cleanup_scratch()
+        for bad_chk in (media_dir, media_parent, os.path.join(media_dir, "nested_check")):
+            bad_s = _make_spec([{"file": clip_a, "src": [0, 100], "src_fps": 23.976, "at": 0}], check_dir=bad_chk)
+            sp_chk = os.path.join(td, "bad_chk.json")
+            with open(sp_chk, "w", encoding="utf8") as fh:
+                json.dump(bad_s, fh)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.prepare(sp_chk, measure_fn=_fake_measure)
+            assert rc == 1 and "must not overlap clip 1 source directory" in buf.getvalue(), (bad_chk, buf.getvalue())
+            try:
+                bld.build(_MockResolve(), bad_s)
+                assert False, f"build() should reject check_dir={bad_chk}"
+            except AssertionError as exc:
+                assert "must not overlap clip 1 source directory" in str(exc)
+            try:
+                bld.cleanup_scratch(bad_s)
+                assert False, f"cleanup_scratch() should reject check_dir={bad_chk}"
+            except AssertionError as exc:
+                assert "must not overlap clip 1 source directory" in str(exc)
+
+        # 4. Non-generated camera JPGs in check_dir MUST SURVIVE build(), cleanup_scratch(), and sheet --clean-stills
+        camera_jpg = os.path.join(chk_dir, "IMG_0001.jpg")
+        gen_stale = os.path.join(chk_dir, "99999 stale.jpg")
+        with open(camera_jpg, "wb") as fh:
+            fh.write(b"CAMERA")
+        with open(gen_stale, "wb") as fh:
+            fh.write(b"STALE")
+
+        ready_ok = os.path.join(td, "consent_ok.ready.json")
+        r = _MockResolve()
+        bld.build(r, ready_ok)
+        assert os.path.isfile(camera_jpg), "camera photo was deleted by build()!"
+        assert not os.path.exists(gen_stale), "stale generated still was not cleaned by build()"
+        assert any(fn.endswith(" L1.jpg") for fn in os.listdir(chk_dir))
+
+        cl = bld.cleanup_scratch(ready_ok)
+        assert os.path.isfile(camera_jpg), "camera photo was deleted by cleanup_scratch()!"
+        assert not any(fn.endswith(" L1.jpg") for fn in os.listdir(chk_dir))
+
+        # Direct generated-still pattern checks (runs even without Pillow in stdlib-only CI)
+        for mod in (prep, bld):
+            assert mod._is_generated_still("00042 L1.jpg")
+            assert mod._is_generated_still(os.path.join(chk_dir, "99999 stale.jpg"))
+            assert not mod._is_generated_still("IMG_0001.jpg")
+            assert not mod._is_generated_still("DSC01234.JPG")
+            assert not mod._is_generated_still("1234 short.jpg")
+
+        # Test sheet --clean-stills preserves non-generated JPGs if PIL is installed
+        try:
+            from PIL import Image
+        except ImportError:
+            Image = None
+        if Image is not None:
+            Image.new("RGB", (20, 20), "red").save(camera_jpg)
+            gen_frame = os.path.join(chk_dir, "00042 L1.jpg")
+            Image.new("RGB", (20, 20), "blue").save(gen_frame)
+            out_sheet = os.path.join(out_dir, "sheet.png")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = prep.sheet(chk_dir, out_sheet, clean_stills=True)
+            assert rc == 0, buf.getvalue()
+            assert os.path.isfile(camera_jpg), "camera photo was deleted by sheet --clean-stills!"
+            assert not os.path.exists(gen_frame), "generated still was not cleaned by sheet --clean-stills"
+            assert "preserved 1 non-generated .jpg file(s)" in buf.getvalue(), buf.getvalue()
+
+
 if __name__ == "__main__":
     test_prepare_with_brand_profile()
     test_audit_classification()
     test_template_group_lua_generation()
     test_build_verify_rollback_and_cleanup()
+    test_consent_and_still_deletion_guards()
     print("OK    test_video_resolve passed")
